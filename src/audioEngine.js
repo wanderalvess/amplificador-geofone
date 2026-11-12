@@ -1,54 +1,165 @@
+import { MASTER_GAIN_DEFAULT_DB, computeChannelGains, dbToLinearGain, resolveFilterCutoffs } from './utils/acoustics'
+
 // Signal chain:
-// mic(iRig) -> inputGain -> [analyserRaw]
-//                        -> HP x4 -> LP x4 -> [analyserFilt] -> volume -> limiter -> clipper -> fone
+// mic/USB/P2 -> [ChannelSplitter(L,R) -> chGain(L,R)] -> inputGain -> [analyserRaw]
+//                                                                  -> HP x4 -> LP x4 -> [analyserFilt] -> volume -> limiter -> clipper -> fone
 export class AudioEngine {
   constructor() {
     this.ctx = null
     this.stream = null
     this.recorder = null
+    this.hardwareChannels = 1
+    this.channelMode = 'mix'
   }
 
-  async start(deviceId) {
+  async start(deviceId, channelMode = 'mix') {
+    this.channelMode = channelMode
+
+    // iOS Safari 16.4+: reset audioSession before getUserMedia, then lock to play-and-record
+    if (typeof navigator !== 'undefined' && navigator.audioSession) {
+      try {
+        navigator.audioSession.type = 'auto'
+      } catch {
+        /* ignore */
+      }
+    }
+
     const rawConstraints = {
-      // Leak noise is stationary broadband noise: the OS "voice" processing would erase it.
+      // Leak noise is stationary broadband noise: OS voice processing would erase it.
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
-      channelCount: 1,
+      voiceIsolation: false,
+      channelCount: { ideal: 2 },
     }
 
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           ...rawConstraints,
-          ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
         },
       })
     } catch (err) {
-      console.warn('Falha ao abrir microfone com restrições exatas, tentando modo compatibilidade:', err)
-      // Fallback 1: tenta sem o deviceId caso ele tenha sido desconectado ou tenha mudado de ID
+      console.warn('Falha ao abrir dispositivo exato, tentando modo compatibilidade:', err)
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: rawConstraints,
+          audio: {
+            ...rawConstraints,
+            ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+          },
         })
-      } catch (err2) {
-        // Fallback 2: áudio padrão do sistema caso o navegador recuse as opções avançadas
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        })
+      } catch {
+        try {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            audio: rawConstraints,
+          })
+        } catch {
+          this.stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+          })
+        }
+      }
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.audioSession) {
+      try {
+        navigator.audioSession.type = 'play-and-record'
+      } catch {
+        /* ignore */
       }
     }
 
     const track = this.stream.getAudioTracks()[0]
     this.trackSettings = track.getSettings()
     this.trackLabel = track.label
+    this.hardwareChannels = this.trackSettings?.channelCount || 1
 
     const ctx = new AudioContext({ latencyHint: 'interactive' })
     this.ctx = ctx
     if (ctx.state === 'suspended') await ctx.resume()
 
     const src = ctx.createMediaStreamSource(this.stream)
+    // Use actual source channelCount if track.getSettings didn't report it
+    if (!this.trackSettings?.channelCount && src.channelCount) {
+      this.hardwareChannels = src.channelCount
+    }
+    this._initGraph(ctx, src)
+  }
+
+  async startDemo(channelMode = 'mix') {
+    this.isDemo = true
+    this.channelMode = channelMode
+    this.hardwareChannels = 2
+    this.trackLabel = 'Simulador Acústico (Vazamento PVC/Metálico)'
+    this.trackSettings = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      voiceIsolation: false,
+      sampleRate: 48000,
+      channelCount: 2,
+    }
+
+    const ctx = new AudioContext({ latencyHint: 'interactive' })
+    this.ctx = ctx
+    if (ctx.state === 'suspended') await ctx.resume()
+
+    // Synthesize stereo pipe leak: Ch1 = 540 Hz + pink noise, Ch2 = 1120 Hz + pink noise
+    const len = ctx.sampleRate * 4
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate)
+    for (let c = 0; c < 2; c++) {
+      const ch = buf.getChannelData(c)
+      let b0 = 0, b1 = 0, b2 = 0
+      const fMain = c === 0 ? 540 : 1120
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1
+        b0 = 0.99765 * b0 + w * 0.099046
+        b1 = 0.96300 * b1 + w * 0.2965164
+        b2 = 0.57000 * b2 + w * 1.0526913
+        const t = i / ctx.sampleRate
+        const resonance = 0.03 * Math.sin(2 * Math.PI * fMain * t)
+        ch[i] = ((b0 + b1 + b2 + w * 0.1848) * 0.035) + resonance
+      }
+    }
+
+    const bufSrc = ctx.createBufferSource()
+    bufSrc.buffer = buf
+    bufSrc.loop = true
+
+    const lfo = ctx.createOscillator()
+    lfo.frequency.value = 0.35
+    const lfoGain = ctx.createGain()
+    lfoGain.gain.value = 0.15
+    const modGain = ctx.createGain()
+    modGain.gain.value = 0.85
+    lfo.connect(lfoGain).connect(modGain.gain)
+
+    const dest = ctx.createMediaStreamDestination()
+    this.stream = dest.stream
+
+    bufSrc.connect(modGain)
+    modGain.connect(dest)
+    bufSrc.start()
+    lfo.start()
+    this.demoNodes = [bufSrc, lfo]
+
+    this._initGraph(ctx, modGain)
+  }
+
+  _initGraph(ctx, src) {
+    this.splitter = ctx.createChannelSplitter(2)
+    this.chLeftGain = ctx.createGain()
+    this.chRightGain = ctx.createGain()
     this.inputGain = ctx.createGain()
+
+    src.connect(this.splitter)
+    this.splitter.connect(this.chLeftGain, 0)
+    this.splitter.connect(this.chRightGain, 1)
+    this.chLeftGain.connect(this.inputGain)
+    this.chRightGain.connect(this.inputGain)
+
+    this.setChannelMode(this.channelMode)
 
     this.analyserRaw = ctx.createAnalyser()
     this.analyserRaw.fftSize = 8192
@@ -70,8 +181,9 @@ export class AudioEngine {
     this.analyserFilt = ctx.createAnalyser()
     this.analyserFilt.fftSize = 2048
 
-    this.volume = ctx.createGain()
-    this.volume.gain.value = 0.3
+    this.masterGain = ctx.createGain()
+    this.masterGain.gain.value = dbToLinearGain(MASTER_GAIN_DEFAULT_DB)
+    this.volume = this.masterGain
 
     // Protects the ears from the huge transient when the probe tip is knocked.
     this.limiter = ctx.createDynamicsCompressor()
@@ -91,15 +203,16 @@ export class AudioEngine {
     this.clipper.curve = curve
 
     this.monitor = ctx.createGain()
+    this.recordDest = ctx.createMediaStreamDestination()
 
-    src.connect(this.inputGain)
     this.inputGain.connect(this.analyserRaw)
     const chain = [...this.hp, ...this.lp]
     this.inputGain.connect(chain[0])
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1])
     chain[chain.length - 1].connect(this.analyserFilt)
-    this.analyserFilt.connect(this.volume)
-    this.volume.connect(this.limiter)
+    this.analyserFilt.connect(this.recordDest)
+    this.analyserFilt.connect(this.masterGain)
+    this.masterGain.connect(this.limiter)
     this.limiter.connect(this.clipper)
     this.clipper.connect(this.monitor)
     this.monitor.connect(ctx.destination)
@@ -113,29 +226,43 @@ export class AudioEngine {
     return this.ctx ? this.ctx.sampleRate : 48000
   }
 
-  setBand(lo, hi, bypass) {
+  setChannelMode(mode) {
+    this.channelMode = mode
+    if (!this.ctx || !this.chLeftGain || !this.chRightGain) return
+    const { left, right } = computeChannelGains(mode, this.hardwareChannels)
+    const t = this.ctx.currentTime
+    this.chLeftGain.gain.setTargetAtTime(left, t, 0.015)
+    this.chRightGain.gain.setTargetAtTime(right, t, 0.015)
+  }
+
+  setBand(lo, hi, filterModeOrBypass = 'bandpass') {
     if (!this.ctx) return
     const t = this.ctx.currentTime
     const nyq = this.sampleRate / 2
-    const loF = bypass ? 10 : lo
-    const hiF = bypass ? nyq * 0.99 : hi
-    this.hp.forEach((f) => f.frequency.setTargetAtTime(loF, t, 0.02))
-    this.lp.forEach((f) => f.frequency.setTargetAtTime(hiF, t, 0.02))
+    const { hpHz, lpHz } = resolveFilterCutoffs(filterModeOrBypass, lo, hi, nyq)
+    this.hp.forEach((f) => f.frequency.setTargetAtTime(hpHz, t, 0.02))
+    this.lp.forEach((f) => f.frequency.setTargetAtTime(lpHz, t, 0.02))
   }
 
   setInputGainDb(db) {
-    if (this.inputGain) this.inputGain.gain.setTargetAtTime(Math.pow(10, db / 20), this.ctx.currentTime, 0.02)
+    if (this.inputGain && this.ctx) this.inputGain.gain.setTargetAtTime(Math.pow(10, db / 20), this.ctx.currentTime, 0.02)
   }
 
   setVolume(v) {
-    if (this.volume) this.volume.gain.setTargetAtTime(v, this.ctx.currentTime, 0.02)
+    if (this.masterGain && this.ctx) this.masterGain.gain.setTargetAtTime(Math.max(0, v), this.ctx.currentTime, 0.02)
+  }
+
+  setMasterGainDb(db) {
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(dbToLinearGain(db), this.ctx.currentTime, 0.015)
+    }
   }
 
   setMonitor(on) {
-    if (this.monitor) this.monitor.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01)
+    if (this.monitor && this.ctx) this.monitor.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01)
   }
 
-  // Returns { rawPeak, filtDb } and fills this.rawSpec (dBFS per bin).
+  // Returns { rawPeak, filtDb, limiterReductionDb } and fills this.rawSpec (dBFS per bin).
   read() {
     this.analyserRaw.getFloatTimeDomainData(this.rawTime)
     this.analyserFilt.getFloatTimeDomainData(this.filtTime)
@@ -148,34 +275,65 @@ export class AudioEngine {
     let sum = 0
     for (let i = 0; i < this.filtTime.length; i++) sum += this.filtTime[i] * this.filtTime[i]
     const rms = Math.sqrt(sum / this.filtTime.length)
-    return { rawPeak: peak, filtDb: Math.max(-150, 20 * Math.log10(rms + 1e-12)) }
+    return {
+      rawPeak: peak,
+      filtDb: Math.max(-150, 20 * Math.log10(rms + 1e-12)),
+      limiterReductionDb: this.limiter ? this.limiter.reduction : 0,
+    }
   }
 
   startRecording() {
+    const targetStream = this.recordDest?.stream || this.stream
+    if (!targetStream || typeof MediaRecorder === 'undefined') return false
     const types = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
-    const mimeType = types.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t))
+    const mimeType = types.find((t) => MediaRecorder.isTypeSupported(t))
     this.chunks = []
-    this.recorder = new MediaRecorder(this.stream, mimeType ? { mimeType } : undefined)
-    this.recorder.ondataavailable = (e) => e.data.size && this.chunks.push(e.data)
-    this.recorder.start()
+    this.recorder = new MediaRecorder(targetStream, mimeType ? { mimeType } : undefined)
+    this.recorder.ondataavailable = (e) => e.data?.size && this.chunks.push(e.data)
+    this.recorder.start(250)
+    return true
   }
 
   stopRecording() {
     return new Promise((resolve) => {
-      if (!this.recorder) return resolve(null)
-      this.recorder.onstop = () => {
-        resolve(new Blob(this.chunks, { type: this.recorder.mimeType }))
+      const rec = this.recorder
+      if (!rec || rec.state === 'inactive') {
         this.recorder = null
+        return resolve(null)
       }
-      this.recorder.stop()
+      rec.onstop = () => {
+        const mime = rec.mimeType || 'audio/webm'
+        const blob = new Blob(this.chunks, { type: mime })
+        this.recorder = null
+        resolve(blob)
+      }
+      rec.stop()
     })
   }
 
   async stop() {
     if (this.recorder) await this.stopRecording()
+    if (this.demoNodes) {
+      this.demoNodes.forEach((n) => {
+        try { n.stop() } catch { /* ignore */ }
+      })
+      this.demoNodes = null
+    }
     this.stream?.getTracks().forEach((t) => t.stop())
+    this.recordDest?.stream?.getTracks().forEach((t) => t.stop())
+    this.recordDest = null
     await this.ctx?.close()
     this.ctx = null
     this.stream = null
+    this.isDemo = false
+
+    if (typeof navigator !== 'undefined' && navigator.audioSession) {
+      try {
+        navigator.audioSession.type = 'playback'
+        navigator.audioSession.type = 'auto'
+      } catch {
+        /* ignore */
+      }
+    }
   }
 }

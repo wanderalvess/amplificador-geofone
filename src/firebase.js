@@ -4,13 +4,13 @@ import { getAnalytics, isSupported } from "firebase/analytics";
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyBSP2i3sNCvn5nEdDoUV5zlVbIdxF95kxE",
-  authDomain: "geofone-app.firebaseapp.com",
-  projectId: "geofone-app",
-  storageBucket: "geofone-app.firebasestorage.app",
-  messagingSenderId: "804862645818",
-  appId: "1:804862645818:web:918388be3f3fe25b234703",
-  measurementId: "G-8QRXX2CPSC"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "",
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || ""
 };
 
 // Initialize Firebase
