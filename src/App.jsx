@@ -44,7 +44,6 @@ import { AcousticPointsPanel } from './components/AcousticPointsPanel'
 import { PointModal } from './components/PointModal'
 import { ConfirmModal } from './components/ConfirmModal'
 import { HardwareModal } from './components/HardwareModal'
-import { GeneratorModal } from './components/GeneratorModal'
 import { HelpModal } from './components/HelpModal'
 import './App.css'
 
@@ -131,7 +130,6 @@ export default function App() {
   const [selectedPoint, setSelectedPoint] = useState(null)
   const [confirmState, setConfirmState] = useState({ open: false, type: null, point: null })
   const [hardwareOpen, setHardwareOpen] = useState(false)
-  const [generatorOpen, setGeneratorOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
 
   // Generator state
@@ -520,16 +518,6 @@ export default function App() {
           >
             <IconInfo size={16} />
             <span className="hide-mobile">Diagnóstico</span>
-          </button>
-
-          <button
-            type="button"
-            className={`btn-icon-label hide-xs ${genOn ? 'sel' : ''}`}
-            onClick={() => setGeneratorOpen(true)}
-            aria-label="Gerador de Sinal de Teste"
-          >
-            <IconRadio size={16} />
-            <span className="hide-mobile">Gerador</span>
           </button>
 
           {!running ? (
@@ -1088,25 +1076,6 @@ export default function App() {
             </button>
           </section>
 
-          {/* Calibration Trigger Card */}
-          <section className="panel calibration-card">
-            <div className="panel-header">
-              <div className="panel-heading-group">
-                <h2 className="panel-title">Calibração de Campo</h2>
-                <span className="panel-meta">
-                  {genOn ? `Emitindo: ${GEN_TYPES[genType]}` : 'Gerador de ruído e tom de referência'}
-                </span>
-              </div>
-              <button
-                type="button"
-                className={genOn ? 'sel' : 'btn-secondary'}
-                onClick={() => setGeneratorOpen(true)}
-              >
-                <IconRadio size={15} />
-                <span>{genOn ? 'Configurar' : 'Abrir Gerador'}</span>
-              </button>
-            </div>
-          </section>
         </aside>
       </main>
 
@@ -1176,18 +1145,6 @@ export default function App() {
         info={info}
         running={running}
         isDemo={isDemo}
-      />
-
-      <GeneratorModal
-        open={generatorOpen}
-        onClose={() => setGeneratorOpen(false)}
-        genOn={genOn}
-        genType={genType}
-        genFreq={genFreq}
-        genVol={genVol}
-        onToggle={toggleGenerator}
-        onChangeFreq={setGenFreq}
-        onChangeVol={setGenVol}
       />
 
       <HelpModal

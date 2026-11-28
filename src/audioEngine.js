@@ -229,9 +229,17 @@ export class AudioEngine {
 
     this.inputGain.connect(this.analyserRaw)
     const chain = [...this.hp, ...this.lp]
-    this.inputGain.connect(this.notch60)
+    // Roteamento com chave por ganho: notch ligado (caminho 1) ou sinal direto (caminho 2).
+    // Não usamos Q baixo para "desligar" o notch: Q ~0 atenua o sinal inteiro (~-36 dB em 1 kHz).
+    this.notchSend = ctx.createGain()
+    this.directSend = ctx.createGain()
+    this.directSend.gain.value = 0
+    this.inputGain.connect(this.notchSend)
+    this.notchSend.connect(this.notch60)
     this.notch60.connect(this.notch50)
     this.notch50.connect(chain[0])
+    this.inputGain.connect(this.directSend)
+    this.directSend.connect(chain[0])
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1])
     chain[chain.length - 1].connect(this.analyserFilt)
     this.analyserFilt.connect(this.recordDest)
@@ -282,12 +290,10 @@ export class AudioEngine {
   }
 
   setNotch(active) {
-    if (!this.ctx || !this.notch60) return
+    if (!this.ctx || !this.notchSend) return
     const t = this.ctx.currentTime
-    // Q próximo de 0 praticamente desativa o corte seletivo
-    const q = active ? 12 : 0.001
-    this.notch60.Q.setTargetAtTime(q, t, 0.02)
-    this.notch50.Q.setTargetAtTime(q, t, 0.02)
+    this.notchSend.gain.setTargetAtTime(active ? 1 : 0, t, 0.02)
+    this.directSend.gain.setTargetAtTime(active ? 0 : 1, t, 0.02)
   }
 
   setBand(lo, hi, filterModeOrBypass = 'bandpass') {
