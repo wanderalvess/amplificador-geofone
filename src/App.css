@@ -2102,3 +2102,53 @@ td:first-child {
   opacity: 0.6;
   font-weight: normal;
 }
+
+/* Seções recolhíveis: deixam a tela principal focada no fluxo de escuta */
+.fold {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  background: transparent;
+}
+.fold > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 12px 14px;
+  font-weight: 600;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  user-select: none;
+}
+.fold > summary::-webkit-details-marker {
+  display: none;
+}
+.fold > summary::after {
+  content: '▸';
+  opacity: 0.6;
+  transition: transform 0.15s ease;
+}
+.fold[open] > summary::after {
+  transform: rotate(90deg);
+}
+.fold-hint {
+  margin-left: auto;
+  margin-right: 8px;
+  font-size: 11px;
+  font-weight: normal;
+  opacity: 0.6;
+}
+.fold > .panel,
+.fold > .recording-panel {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 0 0 12px 12px;
+}
+.fold > .amp-panel {
+  margin: 0;
+  border: none;
+  border-radius: 0 0 12px 12px;
+}

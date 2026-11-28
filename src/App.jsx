@@ -648,6 +648,8 @@ export default function App() {
               </div>
             </div>
 
+            <details className="fold">
+              <summary>Tonalidade e realce <span className="fold-hint">opcional</span></summary>
             {/* Amplificador: Grave / Médio / Agudo + Realce */}
             <div className="amp-panel">
               <div className="amp-head">
@@ -696,6 +698,8 @@ export default function App() {
               </div>
             </div>
 
+            </details>
+
             {/* Quick Field Action Bar directly under Spectrum */}
             <div className="quick-action-strip">
               <button
@@ -734,6 +738,8 @@ export default function App() {
               </button>
             </div>
 
+            <details className="fold">
+              <summary>Gravar áudio filtrado <span className="fold-hint">por tempo</span></summary>
             {/* Timed Filtered Audio Recording Card */}
             <section className="panel recording-panel" aria-label="Gravação de áudio filtrado por tempo definido">
               <div className="recording-head">
@@ -821,6 +827,7 @@ export default function App() {
                 </div>
               )}
             </section>
+            </details>
           </div>
 
           {/* Acoustic Points Mapping */}
@@ -840,95 +847,6 @@ export default function App() {
 
         {/* Right / Controls & Filter Rack */}
         <aside className={`controls-col ${mobileTab === 'filters' ? '' : 'mobile-hidden'}`}>
-          {/* Audio Input Card */}
-          <section className="panel">
-            <div className="panel-header">
-              <div className="panel-heading-group">
-                <h2 className="panel-title">Entrada de Áudio</h2>
-                <span className={`panel-meta ${running ? 'meta-active' : ''}`}>{statusText}</span>
-              </div>
-              <div className="panel-head-btns">
-                <button
-                  type="button"
-                  className="btn-compact"
-                  onClick={() => setHelpOpen(true)}
-                >
-                  Pinagens
-                </button>
-                <button
-                  type="button"
-                  className="btn-compact"
-                  onClick={() => setHardwareOpen(true)}
-                >
-                  Detalhes
-                </button>
-              </div>
-            </div>
-
-            <div className="device-select-row">
-              <select
-                aria-label="Selecionar dispositivo de entrada de áudio"
-                value={deviceId}
-                onChange={(e) => setDeviceId(e.target.value)}
-                disabled={running}
-                onFocus={refreshDevices}
-              >
-                <option value="">Padrão do Sistema (iRig / P2-P3 / USB)</option>
-                {devices.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.label || `Microfone (${d.deviceId.slice(0, 8)})`}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                className="btn-compact btn-refresh"
-                onClick={refreshDevices}
-                disabled={running}
-                aria-label="Atualizar lista de dispositivos"
-                title="Detectar novos cabos P2/USB"
-              >
-                <IconRefresh size={14} />
-              </button>
-            </div>
-
-            <div className="channel-row">
-              <span className="channel-label">Canal (USB / P2 Estéreo)</span>
-              <div className="segmented-group" role="group" aria-label="Canal de entrada">
-                {Object.entries(CHANNEL_MODES).map(([key, item]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`seg-btn ${channelMode === key ? 'active' : ''}`}
-                    onClick={() => setChannelMode(key)}
-                  >
-                    {item.short}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {info && (
-              <div className="input-telemetry-summary">
-                <span>{classifyInputDevice(info.label)}</span>
-                <span>·</span>
-                <span>{info.channels || 1}ch</span>
-                <span>·</span>
-                <span>{info.sampleRate} Hz</span>
-                <span>·</span>
-                <span>{formatMetric((info.baseLatency || 0) * 1000, 0)} ms</span>
-              </div>
-            )}
-
-            {!running && (
-              <div className="demo-trigger-row">
-                <button type="button" className="btn-secondary btn-full" onClick={() => start(true)}>
-                  Ativar Simulação de Vazamento (Modo Demo)
-                </button>
-              </div>
-            )}
-          </section>
-
           {/* Digital Audio Filters & Amplification Card */}
           <section className="panel">
             <div className="panel-header">
@@ -1075,6 +993,98 @@ export default function App() {
               {abHold ? 'Ouvindo SEM Filtro (Teste A/B Ativo)' : 'Pressione e segure para Teste A/B (Sem Filtro)'}
             </button>
           </section>
+
+          {/* Audio Input Card */}
+          <details className="fold">
+            <summary>Entrada de áudio e canal <span className="fold-hint">avançado</span></summary>
+          <section className="panel">
+            <div className="panel-header">
+              <div className="panel-heading-group">
+                <h2 className="panel-title">Entrada de Áudio</h2>
+                <span className={`panel-meta ${running ? 'meta-active' : ''}`}>{statusText}</span>
+              </div>
+              <div className="panel-head-btns">
+                <button
+                  type="button"
+                  className="btn-compact"
+                  onClick={() => setHelpOpen(true)}
+                >
+                  Pinagens
+                </button>
+                <button
+                  type="button"
+                  className="btn-compact"
+                  onClick={() => setHardwareOpen(true)}
+                >
+                  Detalhes
+                </button>
+              </div>
+            </div>
+
+            <div className="device-select-row">
+              <select
+                aria-label="Selecionar dispositivo de entrada de áudio"
+                value={deviceId}
+                onChange={(e) => setDeviceId(e.target.value)}
+                disabled={running}
+                onFocus={refreshDevices}
+              >
+                <option value="">Padrão do Sistema (iRig / P2-P3 / USB)</option>
+                {devices.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.label || `Microfone (${d.deviceId.slice(0, 8)})`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn-compact btn-refresh"
+                onClick={refreshDevices}
+                disabled={running}
+                aria-label="Atualizar lista de dispositivos"
+                title="Detectar novos cabos P2/USB"
+              >
+                <IconRefresh size={14} />
+              </button>
+            </div>
+
+            <div className="channel-row">
+              <span className="channel-label">Canal (USB / P2 Estéreo)</span>
+              <div className="segmented-group" role="group" aria-label="Canal de entrada">
+                {Object.entries(CHANNEL_MODES).map(([key, item]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`seg-btn ${channelMode === key ? 'active' : ''}`}
+                    onClick={() => setChannelMode(key)}
+                  >
+                    {item.short}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {info && (
+              <div className="input-telemetry-summary">
+                <span>{classifyInputDevice(info.label)}</span>
+                <span>·</span>
+                <span>{info.channels || 1}ch</span>
+                <span>·</span>
+                <span>{info.sampleRate} Hz</span>
+                <span>·</span>
+                <span>{formatMetric((info.baseLatency || 0) * 1000, 0)} ms</span>
+              </div>
+            )}
+
+            {!running && (
+              <div className="demo-trigger-row">
+                <button type="button" className="btn-secondary btn-full" onClick={() => start(true)}>
+                  Ativar Simulação de Vazamento (Modo Demo)
+                </button>
+              </div>
+            )}
+          </section>
+          </details>
 
         </aside>
       </main>
