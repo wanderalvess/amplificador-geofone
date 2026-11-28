@@ -77,10 +77,13 @@ export default function App() {
   const generator = useRef(null)
 
   const [running, setRunning] = useState(false)
+  const runningFlag = useRef(false)
+  runningFlag.current = running
   const [isDemo, setIsDemo] = useState(false)
   const [error, setError] = useState('')
   const [devices, setDevices] = useState([])
   const [deviceId, setDeviceId] = useState('')
+  const knownInputs = useRef(null)
   const [channelMode, setChannelMode] = useState('mix')
   const [info, setInfo] = useState(null)
 
@@ -175,7 +178,26 @@ export default function App() {
   async function refreshDevices() {
     try {
       const list = await navigator.mediaDevices?.enumerateDevices?.()
-      if (list) setDevices(list.filter((d) => d.kind === 'audioinput'))
+      if (!list) return
+      const inputs = list.filter((d) => d.kind === 'audioinput')
+      setDevices(inputs)
+
+      const ids = new Set(inputs.map((d) => d.deviceId))
+      const prev = knownInputs.current
+      knownInputs.current = ids
+      if (runningFlag.current) return
+
+      // Dispositivo selecionado foi desconectado: volta ao padrão do sistema.
+      setDeviceId((cur) => (cur && !ids.has(cur) ? '' : cur))
+
+      // Nova interface/sonda plugada (ex.: USB): seleciona automaticamente.
+      // Antes da permissão do navegador os IDs vêm vazios — ignora essa primeira leitura.
+      if (prev && [...prev].some(Boolean)) {
+        const added = inputs.find(
+          (d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && !prev.has(d.deviceId),
+        )
+        if (added) setDeviceId(added.deviceId)
+      }
     } catch {
       // ignore
     }
@@ -206,6 +228,11 @@ export default function App() {
         await e.start(deviceId, channelMode)
       }
       engine.current = e
+      e.onTrackEnded = () => {
+        if (engine.current !== e) return
+        stop()
+        setError('A sonda/interface foi desconectada. Reconecte o cabo USB/P2 e toque em iniciar novamente.')
+      }
       levels.current = []
       setIsDemo(demoMode)
       setInfo({

@@ -75,7 +75,18 @@ export class AudioEngine {
     this.trackLabel = track.label
     this.hardwareChannels = this.trackSettings?.channelCount || 1
 
-    const ctx = new AudioContext({ latencyHint: 'interactive' })
+    // Detecta desconexão (cabo USB/P2 removido) para a UI poder avisar em vez de ficar muda.
+    track.addEventListener('ended', () => this.onTrackEnded?.())
+
+    // Usa a taxa nativa da interface: evita reamostragem (chiado/estalos) e erro no Firefox.
+    const rate = this.trackSettings?.sampleRate
+    const ctxOpts = { latencyHint: 'interactive' }
+    let ctx
+    try {
+      ctx = new AudioContext(rate && rate >= 22050 && rate <= 192000 ? { ...ctxOpts, sampleRate: rate } : ctxOpts)
+    } catch {
+      ctx = new AudioContext(ctxOpts)
+    }
     this.ctx = ctx
     if (ctx.state === 'suspended') await ctx.resume()
 
@@ -167,7 +178,6 @@ export class AudioEngine {
     this.analyserRaw.minDecibels = -130
     this.analyserRaw.maxDecibels = -10
 
-    // 8th-order Butterworth (48 dB/octave) = 4 cascaded biquads with these Qs.
     // Filtros Notch para eliminar zumbido da rede elétrica (50 Hz e 60 Hz)
     this.notch60 = ctx.createBiquadFilter()
     this.notch60.type = 'notch'
@@ -178,6 +188,7 @@ export class AudioEngine {
     this.notch50.frequency.value = 50
     this.notch50.Q.value = 12
 
+    // 8th-order Butterworth (48 dB/octave) = 4 cascaded biquads with these Qs.
     const BUTTER8_Q = [0.5098, 0.6013, 0.9, 2.5629]
     const mk = (type, q) => {
       const f = ctx.createBiquadFilter()
