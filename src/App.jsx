@@ -86,6 +86,7 @@ export default function App() {
 
   const [preset, setPreset] = useState('pvc')
   const [filterMode, setFilterMode] = useState('bandpass')
+  const [notch5060, setNotch5060] = useState(true)
   const [lo, setLo] = useState(PRESETS.pvc.lo)
   const [hi, setHi] = useState(PRESETS.pvc.hi)
   const [gainDb, setGainDb] = useState(0)
@@ -142,6 +143,7 @@ export default function App() {
   }, [points])
 
   useEffect(() => engine.current?.setBand(lo, hi, activeFilterMode), [lo, hi, activeFilterMode, running])
+  useEffect(() => engine.current?.setNotch(notch5060 && activeFilterMode !== 'bypass'), [notch5060, activeFilterMode, running])
   useEffect(() => engine.current?.setChannelMode(channelMode), [channelMode, running])
   useEffect(() => engine.current?.setInputGainDb(gainDb), [gainDb, running])
   useEffect(() => engine.current?.setMasterGainDb(masterGainDb), [masterGainDb, running])
@@ -874,6 +876,33 @@ export default function App() {
                   {m.label}
                 </button>
               ))}
+            </div>
+
+            <div className="filter-extras">
+              <button
+                type="button"
+                className={`seg-btn ${notch5060 ? 'active' : ''}`}
+                onClick={() => setNotch5060(!notch5060)}
+                title="Corta o zumbido da rede elétrica em 50 Hz e 60 Hz"
+              >
+                ⚡ Notch 50/60 Hz: {notch5060 ? 'Ligado' : 'Desligado'}
+              </button>
+              {readout.peakHz && (
+                <button
+                  type="button"
+                  className="seg-btn"
+                  onClick={() => {
+                    const p = Math.round(readout.peakHz)
+                    setLo(Math.max(20, p - 250))
+                    setHi(Math.min(6000, p + 250))
+                    setPreset('custom')
+                    setFilterMode('bandpass')
+                  }}
+                  title="Isola ±250 Hz em volta da frequência de pico atual"
+                >
+                  🎯 Auto-Sintonia no Pico ({Math.round(readout.peakHz)} Hz)
+                </button>
+              )}
             </div>
 
             <div className="preset-grid" role="group" aria-label="Perfis de tubulação">

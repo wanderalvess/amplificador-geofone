@@ -168,6 +168,16 @@ export class AudioEngine {
     this.analyserRaw.maxDecibels = -10
 
     // 8th-order Butterworth (48 dB/octave) = 4 cascaded biquads with these Qs.
+    // Filtros Notch para eliminar zumbido da rede elétrica (50 Hz e 60 Hz)
+    this.notch60 = ctx.createBiquadFilter()
+    this.notch60.type = 'notch'
+    this.notch60.frequency.value = 60
+    this.notch60.Q.value = 12
+    this.notch50 = ctx.createBiquadFilter()
+    this.notch50.type = 'notch'
+    this.notch50.frequency.value = 50
+    this.notch50.Q.value = 12
+
     const BUTTER8_Q = [0.5098, 0.6013, 0.9, 2.5629]
     const mk = (type, q) => {
       const f = ctx.createBiquadFilter()
@@ -207,7 +217,9 @@ export class AudioEngine {
 
     this.inputGain.connect(this.analyserRaw)
     const chain = [...this.hp, ...this.lp]
-    this.inputGain.connect(chain[0])
+    this.inputGain.connect(this.notch60)
+    this.notch60.connect(this.notch50)
+    this.notch50.connect(chain[0])
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1])
     chain[chain.length - 1].connect(this.analyserFilt)
     this.analyserFilt.connect(this.recordDest)
@@ -233,6 +245,15 @@ export class AudioEngine {
     const t = this.ctx.currentTime
     this.chLeftGain.gain.setTargetAtTime(left, t, 0.015)
     this.chRightGain.gain.setTargetAtTime(right, t, 0.015)
+  }
+
+  setNotch(active) {
+    if (!this.ctx || !this.notch60) return
+    const t = this.ctx.currentTime
+    // Q próximo de 0 praticamente desativa o corte seletivo
+    const q = active ? 12 : 0.001
+    this.notch60.Q.setTargetAtTime(q, t, 0.02)
+    this.notch50.Q.setTargetAtTime(q, t, 0.02)
   }
 
   setBand(lo, hi, filterModeOrBypass = 'bandpass') {

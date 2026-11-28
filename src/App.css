@@ -2055,3 +2055,10 @@ td:first-child {
     font-size: 12px;
   }
 }
+
+.filter-extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+}
