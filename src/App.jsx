@@ -95,6 +95,13 @@ export default function App() {
   const [gainDb, setGainDb] = useState(0)
   const [masterGainDb, setMasterGainDb] = useState(MASTER_GAIN_DEFAULT_DB)
   const [monitor, setMonitor] = useState(true)
+  const [eq, setEq] = useState(() => {
+    try {
+      return { bass: 0, mid: 0, treble: 0, boost: false, ...JSON.parse(localStorage.getItem('geofone-amp') || '{}') }
+    } catch {
+      return { bass: 0, mid: 0, treble: 0, boost: false }
+    }
+  })
   const [maxF, setMaxF] = useState(3000)
   const [viewMode, setViewMode] = useState('all')
   const [readout, setReadout] = useState({ curDb: null, minDb: null, peakHz: null, clip: false, limiterDb: 0 })
@@ -151,6 +158,11 @@ export default function App() {
   useEffect(() => engine.current?.setInputGainDb(gainDb), [gainDb, running])
   useEffect(() => engine.current?.setMasterGainDb(masterGainDb), [masterGainDb, running])
   useEffect(() => engine.current?.setMonitor(monitor), [monitor, running])
+  useEffect(() => {
+    engine.current?.setEq(eq.bass, eq.mid, eq.treble)
+    engine.current?.setBoost(eq.boost)
+    localStorage.setItem('geofone-amp', JSON.stringify(eq))
+  }, [eq, running])
 
   useEffect(() => generator.current?.setVolume(genVol), [genVol])
   useEffect(() => generator.current?.setFreq(genFreq), [genFreq])
@@ -645,6 +657,54 @@ export default function App() {
                 <span>−40 dB (Mudo)</span>
                 <span>0 dB (100%)</span>
                 <span>+24 dB (Boost)</span>
+              </div>
+            </div>
+
+            {/* Amplificador: Grave / Médio / Agudo + Realce */}
+            <div className="amp-panel">
+              <div className="amp-head">
+                <span className="master-gain-title">Amplificador (Tonalidade)</span>
+                <div className="amp-actions">
+                  <button
+                    type="button"
+                    className={eq.boost ? 'sel btn-compact' : 'btn-compact'}
+                    onClick={() => setEq((v) => ({ ...v, boost: !v.boost }))}
+                    title="Comprime o sinal: sons fracos da sonda ficam mais altos e os picos não estouram"
+                  >
+                    Realce de sinal fraco: {eq.boost ? 'Ligado' : 'Desligado'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-compact"
+                    onClick={() => setEq((v) => ({ ...v, bass: 0, mid: 0, treble: 0 }))}
+                    disabled={!eq.bass && !eq.mid && !eq.treble}
+                  >
+                    Zerar
+                  </button>
+                </div>
+              </div>
+              <div className="amp-knobs">
+                {[
+                  ['bass', 'Grave', '250 Hz'],
+                  ['mid', 'Médio', '1 kHz'],
+                  ['treble', 'Agudo', '3 kHz'],
+                ].map(([k, label, hz]) => (
+                  <label key={k} className="amp-knob">
+                    <span className="amp-knob-label">
+                      {label} <small>{hz}</small>
+                    </span>
+                    <input
+                      type="range"
+                      min="-12"
+                      max="12"
+                      step="1"
+                      value={eq[k]}
+                      aria-label={`${label} em dB`}
+                      onChange={(e) => setEq((v) => ({ ...v, [k]: +e.target.value }))}
+                    />
+                    <span className="range-val">{eq[k] > 0 ? '+' : ''}{eq[k]} dB</span>
+                  </label>
+                ))}
               </div>
             </div>
 

@@ -219,7 +219,8 @@ export class AudioEngine {
     const curve = new Float32Array(n)
     for (let i = 0; i < n; i++) {
       const x = (i / (n - 1)) * 2 - 1
-      curve[i] = Math.max(-0.5, Math.min(0.5, x)) // hard ceiling ~ -6 dBFS
+      // Soft-clip (tanh) com teto ~ -6 dBFS: quando estoura, satura suave em vez de "rachar" o som.
+      curve[i] = 0.5 * Math.tanh(x / 0.5)
     }
     this.clipper.curve = curve
 
@@ -234,7 +235,29 @@ export class AudioEngine {
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1])
     chain[chain.length - 1].connect(this.analyserFilt)
     this.analyserFilt.connect(this.recordDest)
-    this.analyserFilt.connect(this.masterGain)
+    // Caminho de escuta (estilo amplificador de geofone): EQ grave/médio/agudo -> realce -> volume.
+    // Fica depois do analyserFilt para não alterar as medições em dB nem a gravação.
+    this.eqBass = ctx.createBiquadFilter()
+    this.eqBass.type = 'lowshelf'
+    this.eqBass.frequency.value = 250
+    this.eqMid = ctx.createBiquadFilter()
+    this.eqMid.type = 'peaking'
+    this.eqMid.frequency.value = 1000
+    this.eqMid.Q.value = 0.8
+    this.eqTreble = ctx.createBiquadFilter()
+    this.eqTreble.type = 'highshelf'
+    this.eqTreble.frequency.value = 3000
+    // Compressor "realce": traz sons fracos para cima sem deixar picos estourarem.
+    this.booster = ctx.createDynamicsCompressor()
+    this.booster.knee.value = 12
+    this.booster.attack.value = 0.005
+    this.booster.release.value = 0.3
+    this.setBoost(false)
+    this.analyserFilt.connect(this.eqBass)
+    this.eqBass.connect(this.eqMid)
+    this.eqMid.connect(this.eqTreble)
+    this.eqTreble.connect(this.booster)
+    this.booster.connect(this.masterGain)
     this.masterGain.connect(this.limiter)
     this.limiter.connect(this.clipper)
     this.clipper.connect(this.monitor)
@@ -288,6 +311,21 @@ export class AudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(dbToLinearGain(db), this.ctx.currentTime, 0.015)
     }
+  }
+
+  setEq(bassDb, midDb, trebleDb) {
+    if (!this.ctx || !this.eqBass) return
+    const t = this.ctx.currentTime
+    this.eqBass.gain.setTargetAtTime(bassDb, t, 0.02)
+    this.eqMid.gain.setTargetAtTime(midDb, t, 0.02)
+    this.eqTreble.gain.setTargetAtTime(trebleDb, t, 0.02)
+  }
+
+  setBoost(on) {
+    if (!this.booster) return
+    // Desligado: ratio 1 = transparente (sem compressão nem ganho de compensação).
+    this.booster.threshold.value = on ? -50 : 0
+    this.booster.ratio.value = on ? 6 : 1
   }
 
   setMonitor(on) {

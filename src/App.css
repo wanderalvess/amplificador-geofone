@@ -2062,3 +2062,43 @@ td:first-child {
   gap: 8px;
   margin: 10px 0;
 }
+
+.amp-panel {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle, rgba(255,255,255,0.1));
+  border-radius: 10px;
+}
+.amp-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.amp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.amp-knobs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.amp-knob {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  text-align: center;
+}
+.amp-knob input[type='range'] {
+  width: 100%;
+}
+.amp-knob-label small {
+  opacity: 0.6;
+  font-weight: normal;
+}
