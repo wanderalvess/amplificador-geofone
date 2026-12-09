@@ -1,5 +1,10 @@
 apply plugin: 'com.android.application'
 
+// Chave de release: android/keystore.properties + android/app/geofone-release.jks (fora do git).
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+
 android {
     namespace = "br.com.inovar.geofone"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,10 +21,20 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            release {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
-            // Assinado com a chave de debug só para testes; troque por uma chave própria antes de distribuir.
-            signingConfig signingConfigs.debug
+            // Sem keystore.properties (outra máquina/CI) cai na chave de debug, só para teste.
+            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
