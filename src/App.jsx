@@ -5,6 +5,8 @@ import {
   CHANNEL_MODES,
   clampBand,
   MIN_BAND_RATIO,
+  classifyInputSignal,
+  suggestChannel,
   formatRelativeDb,
   pointLevelDb,
   intensityPercent,
@@ -416,7 +418,8 @@ export default function App() {
     const loop = (now) => {
       const e = engine.current
       if (!e || !e.ctx) return
-      const { rawPeak, filtDb, limiterReductionDb } = e.read()
+      const { filtDb, limiterReductionDb, sourcePeak, chDb } = e.read()
+      const inputDb = e.hardwareChannels >= 2 ? Math.max(chDb[0], chDb[1]) : chDb[0]
       const t = now / 1000
       levels.current.push({ t, db: filtDb })
       while (levels.current.length && levels.current[0].t < t - MIN_WINDOW_S) levels.current.shift()
@@ -452,7 +455,10 @@ export default function App() {
           curDb: filtDb,
           minDb,
           peakHz,
-          clip: rawPeak > 0.98,
+          clip: sourcePeak >= 0.98,
+          sourcePeak,
+          inputDb,
+          chDb,
           limiterDb: limiterReductionDb || 0,
         })
       }
@@ -463,6 +469,17 @@ export default function App() {
   }, [running])
 
   const { strongestId, refDb } = summarizePoints(points)
+
+  // Diagnóstico da conexão: o sinal está chegando? Está no canal certo? É o microfone certo?
+  const inputSignal = classifyInputSignal(running ? readout.inputDb : null, readout.sourcePeak)
+  const suggestedChannel = running && !isDemo ? suggestChannel(readout.chDb, info?.channels) : null
+  const usingBuiltInMic =
+    running && !isDemo && classifyInputDevice(info?.label) === 'Microfone Interno'
+  const hasExternalInput = devices.some((d) =>
+    ['Interface / Microfone USB', 'P2 / P3 / Interface Analógica', 'Entrada de Áudio Externa'].includes(
+      classifyInputDevice(d.label),
+    ),
+  )
 
   const statusText = running
     ? isDemo
@@ -561,14 +578,43 @@ export default function App() {
                 {formatMetric(readout.peakHz, 0)} <small>Hz</small>
               </strong>
             </div>
-            <div className={`meter ${readout.clip ? 'clip' : ''}`}>
-              <span className="meter-label">Entrada</span>
-              <strong className="meter-value">
-                {readout.clip ? 'Saturando' : running ? 'OK' : '—'}
-              </strong>
-              {readout.clip && <span className="meter-sub">Baixe o ganho de entrada</span>}
+            <div className={`meter input-meter is-${inputSignal.state} ${readout.clip ? 'clip' : ''}`}>
+              <span className="meter-label">Sinal da sonda</span>
+              <div className="input-track" aria-hidden="true">
+                <div
+                  className="input-fill"
+                  style={{ width: `${intensityPercent(readout.inputDb, -100, -10)}%` }}
+                />
+              </div>
+              <strong className="meter-value input-state">{running ? inputSignal.label : '—'}</strong>
+              {running && inputSignal.hint && <span className="meter-sub">{inputSignal.hint}</span>}
             </div>
           </section>
+
+          {/* Avisos de conexão da sonda */}
+          {(suggestedChannel && suggestedChannel !== channelMode) || (usingBuiltInMic && hasExternalInput) ? (
+            <div className="connection-alerts" role="status">
+              {suggestedChannel && suggestedChannel !== channelMode && (
+                <div className="connection-alert">
+                  <span>
+                    A sonda só está chegando no {suggestedChannel === 'left' ? 'canal 1' : 'canal 2'}. Usar só esse
+                    canal deixa o som mais limpo.
+                  </span>
+                  <button type="button" className="btn-compact sel" onClick={() => setChannelMode(suggestedChannel)}>
+                    Usar {suggestedChannel === 'left' ? 'canal 1' : 'canal 2'}
+                  </button>
+                </div>
+              )}
+              {usingBuiltInMic && hasExternalInput && (
+                <div className="connection-alert warn">
+                  <span>
+                    Você está ouvindo o microfone do próprio aparelho, não a sonda. Pare a escuta, abra
+                    "Entrada de áudio e canal" e escolha a interface.
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : null}
 
           {/* Waveform + Spectrum + Waterfall Canvas */}
           <div className={mobileTab === 'listen' ? '' : 'mobile-hidden'}>
@@ -978,8 +1024,11 @@ export default function App() {
           </section>
 
           {/* Audio Input Card */}
-          <details className="fold">
-            <summary>Entrada de áudio e canal <span className="fold-hint">avançado</span></summary>
+          <details className="fold" open={!running}>
+            <summary>
+              Entrada de áudio e canal{' '}
+              <span className="fold-hint">{running ? 'avançado' : 'escolha antes de escutar'}</span>
+            </summary>
           <section className="panel">
             <div className="panel-header">
               <div className="panel-heading-group">
@@ -1012,7 +1061,7 @@ export default function App() {
                 disabled={running}
                 onFocus={refreshDevices}
               >
-                <option value="">Padrão do Sistema (iRig / P2-P3 / USB)</option>
+                <option value="">Padrão do sistema</option>
                 {devices.map((d) => (
                   <option key={d.deviceId} value={d.deviceId}>
                     {d.label || `Microfone (${d.deviceId.slice(0, 8)})`}

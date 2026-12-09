@@ -167,6 +167,16 @@ export class AudioEngine {
     src.connect(this.splitter)
     this.splitter.connect(this.chLeftGain, 0)
     this.splitter.connect(this.chRightGain, 1)
+
+    // Medidores por canal ANTES de qualquer ganho: mostram se a sonda está chegando
+    // de verdade em cada canal e se a própria interface está saturando.
+    this.chAnalysers = [0, 1].map((ch) => {
+      const a = ctx.createAnalyser()
+      a.fftSize = 2048
+      this.splitter.connect(a, ch)
+      return a
+    })
+    this.chTime = new Float32Array(2048)
     this.chLeftGain.connect(this.inputGain)
     this.chRightGain.connect(this.inputGain)
 
@@ -361,8 +371,25 @@ export class AudioEngine {
     let sum = 0
     for (let i = 0; i < this.filtTime.length; i++) sum += this.filtTime[i] * this.filtTime[i]
     const rms = Math.sqrt(sum / this.filtTime.length)
+
+    // Nível e pico de cada canal na entrada (antes do ganho)
+    const chDb = []
+    let sourcePeak = 0
+    for (const a of this.chAnalysers || []) {
+      a.getFloatTimeDomainData(this.chTime)
+      let s = 0
+      for (let i = 0; i < this.chTime.length; i++) {
+        const v = this.chTime[i]
+        s += v * v
+        const av = Math.abs(v)
+        if (av > sourcePeak) sourcePeak = av
+      }
+      chDb.push(Math.max(-150, 20 * Math.log10(Math.sqrt(s / this.chTime.length) + 1e-12)))
+    }
     return {
       rawPeak: peak,
+      sourcePeak,
+      chDb,
       filtDb: Math.max(-150, 20 * Math.log10(rms + 1e-12)),
       limiterReductionDb: this.limiter ? this.limiter.reduction : 0,
     }

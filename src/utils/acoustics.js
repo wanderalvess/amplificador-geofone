@@ -187,6 +187,36 @@ export function summarizePoints(points) {
   return { validCount: valid.length, minDb, maxDb, strongestId, refId: ref.id, refDb: pointLevelDb(ref), mixedFilters }
 }
 
+// Estado do sinal que chega da sonda/interface (nível RMS antes do ganho, em dBFS).
+// Abaixo de ~-85 dBFS é praticamente o ruído digital da interface: nada conectado.
+export const INPUT_SILENT_DB = -85
+export const INPUT_WEAK_DB = -65
+
+export function classifyInputSignal(db, sourcePeak = 0) {
+  if (db == null || !Number.isFinite(db)) return { state: 'idle', label: '—', hint: '' }
+  if (sourcePeak >= 0.98) {
+    return { state: 'clip', label: 'Saturando', hint: 'Baixe o volume da interface ou afaste a sonda de batidas' }
+  }
+  if (db < INPUT_SILENT_DB) {
+    return { state: 'none', label: 'Sem sinal', hint: 'Confira o cabo da sonda, a entrada escolhida e o canal' }
+  }
+  if (db < INPUT_WEAK_DB) {
+    return { state: 'weak', label: 'Sinal fraco', hint: 'Normal em silêncio; se não mudar ao bater na sonda, aumente o ganho' }
+  }
+  return { state: 'good', label: 'Chegando bem', hint: '' }
+}
+
+// Em entradas estéreo, se só um canal tem sinal, sugere usar só ele
+// (a soma L+R com um canal vazio só acrescenta ruído e perde 3 dB).
+export function suggestChannel(chDb, hardwareChannels = 1) {
+  if (hardwareChannels < 2 || !chDb || chDb.length < 2) return null
+  const [l, r] = chDb
+  if (!Number.isFinite(l) || !Number.isFinite(r)) return null
+  if (l - r >= 15 && r < INPUT_SILENT_DB) return 'left'
+  if (r - l >= 15 && l < INPUT_SILENT_DB) return 'right'
+  return null
+}
+
 export function describePointFilter(p) {
   const mode = p.filterMode || (p.lo && p.hi ? 'bandpass' : p.lo ? 'highpass' : p.hi ? 'lowpass' : 'bypass')
   if (mode === 'bypass') return 'Sem filtro'

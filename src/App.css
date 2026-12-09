@@ -2367,3 +2367,48 @@ input[type='range']::-moz-range-thumb {
     grid-column: 1 / -1;
   }
 }
+
+/* Medidor "Sinal da sonda" */
+.input-track {
+  height: 10px;
+  margin: 6px 0 4px;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.input-fill {
+  height: 100%;
+  border-radius: 5px;
+  background: var(--accent-emerald);
+  transition: width 0.12s linear;
+}
+.input-meter.is-weak .input-fill { background: var(--accent-amber); }
+.input-meter.is-none .input-fill,
+.input-meter.is-clip .input-fill { background: var(--accent-rose); }
+.input-meter .input-state { font-family: var(--font-sans); font-size: 17px; }
+.input-meter.is-good .input-state { color: #6ee7b7; }
+.input-meter.is-weak .input-state { color: #fcd34d; }
+.input-meter.is-none .input-state { color: #fda4af; }
+
+/* Avisos de conexão */
+.connection-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.connection-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(14, 165, 233, 0.1);
+  font-size: 14px;
+}
+.connection-alert.warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}

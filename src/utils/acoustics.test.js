@@ -26,6 +26,8 @@ import {
   formatRelativeDb,
   intensityPercent,
   describePointFilter,
+  classifyInputSignal,
+  suggestChannel,
 } from './acoustics.js'
 
 test('percentile returns null on empty array and computes 10th percentile', () => {
@@ -249,3 +251,19 @@ test('formatRecordingTime and buildRecordingFilename format countdowns and activ
 
 
 
+
+test('classifyInputSignal tells if the probe signal is arriving', () => {
+  assert.equal(classifyInputSignal(null).state, 'idle')
+  assert.equal(classifyInputSignal(-110).state, 'none')
+  assert.equal(classifyInputSignal(-75).state, 'weak')
+  assert.equal(classifyInputSignal(-40).state, 'good')
+  assert.equal(classifyInputSignal(-40, 0.99).state, 'clip')
+})
+
+test('suggestChannel picks the only stereo channel that carries the probe', () => {
+  assert.equal(suggestChannel([-40, -120], 2), 'left')
+  assert.equal(suggestChannel([-120, -45], 2), 'right')
+  assert.equal(suggestChannel([-40, -42], 2), null)
+  assert.equal(suggestChannel([-40, -120], 1), null)
+  assert.equal(suggestChannel(undefined, 2), null)
+})
