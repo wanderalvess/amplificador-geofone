@@ -202,6 +202,13 @@ export class AudioEngine {
     this.analyserFilt = ctx.createAnalyser()
     this.analyserFilt.fftSize = 2048
 
+    // Espectro do som DEPOIS do filtro (o que se ouve), na mesma resolução do bruto.
+    this.analyserFiltSpec = ctx.createAnalyser()
+    this.analyserFiltSpec.fftSize = 8192
+    this.analyserFiltSpec.smoothingTimeConstant = 0.5
+    this.analyserFiltSpec.minDecibels = -130
+    this.analyserFiltSpec.maxDecibels = -10
+
     this.masterGain = ctx.createGain()
     this.masterGain.gain.value = dbToLinearGain(MASTER_GAIN_DEFAULT_DB)
     this.volume = this.masterGain
@@ -242,6 +249,7 @@ export class AudioEngine {
     this.directSend.connect(chain[0])
     for (let i = 0; i < chain.length - 1; i++) chain[i].connect(chain[i + 1])
     chain[chain.length - 1].connect(this.analyserFilt)
+    chain[chain.length - 1].connect(this.analyserFiltSpec)
     this.analyserFilt.connect(this.recordDest)
     // Caminho de escuta (estilo amplificador de geofone): EQ grave/médio/agudo -> realce -> volume.
     // Fica depois do analyserFilt para não alterar as medições em dB nem a gravação.
@@ -274,6 +282,7 @@ export class AudioEngine {
     this.rawTime = new Float32Array(this.analyserRaw.fftSize)
     this.filtTime = new Float32Array(this.analyserFilt.fftSize)
     this.rawSpec = new Float32Array(this.analyserRaw.frequencyBinCount)
+    this.filtSpec = new Float32Array(this.analyserFiltSpec.frequencyBinCount)
   }
 
   get sampleRate() {
@@ -343,6 +352,7 @@ export class AudioEngine {
     this.analyserRaw.getFloatTimeDomainData(this.rawTime)
     this.analyserFilt.getFloatTimeDomainData(this.filtTime)
     this.analyserRaw.getFloatFrequencyData(this.rawSpec)
+    this.analyserFiltSpec.getFloatFrequencyData(this.filtSpec)
     let peak = 0
     for (let i = 0; i < this.rawTime.length; i++) {
       const a = Math.abs(this.rawTime[i])

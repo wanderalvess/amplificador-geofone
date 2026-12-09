@@ -73,7 +73,7 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature }
               <span className="help-step-num">03</span>
               <div>
                 <strong>Filtros Digitais 8ª Ordem (48 dB/oit)</strong>
-                <p>Escolha Band-Pass, High-Pass ou Low-Pass para cortar roncos de tráfego/vento ou ruídos agudos e isolar a faixa do vazamento.</p>
+                <p>Escolha Faixa, Corta graves ou Corta agudos para cortar roncos de tráfego/vento ou ruídos agudos e isolar a faixa do vazamento.</p>
               </div>
             </div>
             <div className="help-flow-step">
@@ -126,7 +126,6 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature }
                   )}
                 </div>
                 <p className="sig-desc">{sig.behavior}</p>
-                <span className="sig-source">Referência: {sig.source}</span>
               </div>
             ))}
           </div>

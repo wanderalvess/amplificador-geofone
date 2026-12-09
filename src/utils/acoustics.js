@@ -16,7 +16,6 @@ export const LEAK_SIGNATURES = [
     hi: 350,
     mode: 'bandpass',
     behavior: 'O plástico absorve agudos rapidamente (amortecimento viscoelástico), restando energia grave no fluido.',
-    source: 'Hunaidi & Chu (NRC) · Muggleton & Brennan (ISVR)',
   },
   {
     id: 'pvc',
@@ -26,7 +25,6 @@ export const LEAK_SIGNATURES = [
     hi: 800,
     mode: 'bandpass',
     behavior: 'Turbulência do jato na terra próxima à tubulação gera faixa média estável.',
-    source: 'Aghashahi et al. (PVC Testbed, Mendeley)',
   },
   {
     id: 'metal',
@@ -36,7 +34,6 @@ export const LEAK_SIGNATURES = [
     hi: 2000,
     mode: 'bandpass',
     behavior: 'Paredes rígidas propagam vibrações médias e agudas por dezenas de metros com baixa atenuação.',
-    source: 'Tijani et al. (Hong Kong WDN) · Hunaidi',
   },
   {
     id: 'orifice',
@@ -46,7 +43,6 @@ export const LEAK_SIGNATURES = [
     hi: 3500,
     mode: 'bandpass',
     behavior: 'Orifícios estreitos sob alta pressão produzem chiado fino deslocado para frequências agudas.',
-    source: 'Aghashahi et al. (Orifice vs Crack Benchmark)',
   },
   {
     id: 'crack',
@@ -56,7 +52,6 @@ export const LEAK_SIGNATURES = [
     hi: 500,
     mode: 'lowpass',
     behavior: 'Aberturas longas ou juntas soltas têm fluxo mais livre e assinatura concentrada nos graves.',
-    source: 'Aghashahi et al. (LC / Gasket Leak)',
   },
 ]
 
@@ -82,22 +77,27 @@ export function formatMetric(v, decimals = 1) {
 }
 
 export const FILTER_MODES = [
-  { id: 'bandpass', label: 'Band-Pass', hint: 'Passa-Faixa (corta graves e agudos)' },
-  { id: 'highpass', label: 'High-Pass', hint: 'Passa-Altas (corta apenas graves)' },
-  { id: 'lowpass', label: 'Low-Pass', hint: 'Passa-Baixas (corta apenas agudos)' },
-  { id: 'bypass', label: 'Bypass', hint: 'Sem filtro (áudio direto)' },
+  { id: 'bandpass', label: 'Faixa', hint: 'Ouve só a faixa escolhida (corta graves e agudos)' },
+  { id: 'highpass', label: 'Corta graves', hint: 'Remove roncos de trânsito, passos e vento' },
+  { id: 'lowpass', label: 'Corta agudos', hint: 'Remove chiados agudos' },
+  { id: 'bypass', label: 'Sem filtro', hint: 'Som direto da sonda' },
 ]
 
-export function clampBand(lo, hi, changed, value, minGap = 50, filterMode = 'bandpass') {
+// Largura mínima da faixa: 1/3 de oitava (hi >= lo * 1,26).
+// Faixas mais estreitas que isso não isolam nada com um filtro de 8ª ordem:
+// o meio da faixa perde volume e as frequências vizinhas passam.
+export const MIN_BAND_RATIO = Math.pow(2, 1 / 3)
+
+export function clampBand(lo, hi, changed, value, minRatio = MIN_BAND_RATIO, filterMode = 'bandpass') {
   if (changed === 'lo') {
-    const maxLo = filterMode === 'highpass' ? 4000 : Math.min(4000, hi - minGap)
+    const maxLo = filterMode === 'highpass' ? 4000 : Math.min(4000, Math.floor(hi / minRatio))
     const nextLo = Math.max(20, Math.min(value, maxLo))
-    const nextHi = Math.max(hi, Math.min(8000, nextLo + minGap))
+    const nextHi = Math.max(hi, Math.min(8000, Math.ceil(nextLo * minRatio)))
     return { lo: nextLo, hi: nextHi }
   }
-  const minHi = filterMode === 'lowpass' ? 100 : Math.max(100, lo + minGap)
+  const minHi = filterMode === 'lowpass' ? 100 : Math.max(100, Math.ceil(lo * minRatio))
   const nextHi = Math.min(8000, Math.max(value, minHi))
-  const nextLo = Math.min(lo, Math.max(20, nextHi - minGap))
+  const nextLo = Math.min(lo, Math.max(20, Math.floor(nextHi / minRatio)))
   return { lo: nextLo, hi: nextHi }
 }
 
@@ -155,22 +155,57 @@ export function findPeakHz(spec, binHz, lo, hi, maxF, filterModeOrBypass) {
   return peakBin * binHz
 }
 
+// Nível do ponto descontando o ganho de entrada usado na hora: assim um ponto medido
+// com ganho maior não "vence" só por causa do ganho.
+export function pointLevelDb(p) {
+  if (!p || p.minDb == null || !Number.isFinite(p.minDb)) return null
+  return p.minDb - (Number.isFinite(p.gainDb) ? p.gainDb : 0)
+}
+
+function bandKey(p) {
+  return `${p.filterMode || (p.lo || p.hi ? 'bandpass' : 'bypass')}:${p.lo ?? ''}-${p.hi ?? ''}`
+}
+
 export function summarizePoints(points) {
-  const valid = (points || []).filter((p) => p.minDb != null && Number.isFinite(p.minDb))
+  const valid = (points || []).filter((p) => pointLevelDb(p) != null)
   if (!valid.length) {
-    return { validCount: 0, minDb: null, maxDb: null, strongestId: null }
+    return { validCount: 0, minDb: null, maxDb: null, strongestId: null, refId: null, refDb: null, mixedFilters: false }
   }
   let minDb = Infinity
   let maxDb = -Infinity
   let strongestId = null
   for (const p of valid) {
-    if (p.minDb < minDb) minDb = p.minDb
-    if (p.minDb > maxDb) {
-      maxDb = p.minDb
+    const db = pointLevelDb(p)
+    if (db < minDb) minDb = db
+    if (db > maxDb) {
+      maxDb = db
       strongestId = p.id
     }
   }
-  return { validCount: valid.length, minDb, maxDb, strongestId }
+  const ref = valid[0]
+  const mixedFilters = valid.some((p) => bandKey(p) !== bandKey(ref))
+  return { validCount: valid.length, minDb, maxDb, strongestId, refId: ref.id, refDb: pointLevelDb(ref), mixedFilters }
+}
+
+export function describePointFilter(p) {
+  const mode = p.filterMode || (p.lo && p.hi ? 'bandpass' : p.lo ? 'highpass' : p.hi ? 'lowpass' : 'bypass')
+  if (mode === 'bypass') return 'Sem filtro'
+  if (mode === 'highpass') return `> ${p.lo} Hz`
+  if (mode === 'lowpass') return `< ${p.hi} Hz`
+  return `${p.lo}–${p.hi} Hz`
+}
+
+export function formatRelativeDb(db, refDb) {
+  if (db == null || refDb == null) return '—'
+  const d = db - refDb
+  if (Math.abs(d) < 0.05) return '0 dB'
+  return `${d > 0 ? '+' : ''}${d.toFixed(1)} dB`
+}
+
+// Converte o nível mínimo (dB) numa barra de 0 a 100% para leitura rápida em campo.
+export function intensityPercent(db, floorDb = -100, ceilDb = -20) {
+  if (db == null || !Number.isFinite(db)) return 0
+  return Math.max(0, Math.min(100, ((db - floorDb) / (ceilDb - floorDb)) * 100))
 }
 
 function escapeCsvCell(val) {

@@ -4,6 +4,11 @@ import {
   buildRecordingFilename,
   CHANNEL_MODES,
   clampBand,
+  MIN_BAND_RATIO,
+  formatRelativeDb,
+  pointLevelDb,
+  intensityPercent,
+  summarizePoints,
   classifyInputDevice,
   FILTER_MODES,
   findPeakHz,
@@ -269,10 +274,10 @@ export default function App() {
   }
 
   function describeFilter(mode, fLo, fHi) {
-    if (mode === 'bypass') return 'Bypass (Sem filtro)'
-    if (mode === 'highpass') return `High-Pass > ${fLo} Hz`
-    if (mode === 'lowpass') return `Low-Pass < ${fHi} Hz`
-    return `Band-Pass ${fLo}–${fHi} Hz`
+    if (mode === 'bypass') return 'Sem filtro'
+    if (mode === 'highpass') return `Corta graves < ${fLo} Hz`
+    if (mode === 'lowpass') return `Corta agudos > ${fHi} Hz`
+    return `Faixa ${fLo}–${fHi} Hz`
   }
 
   async function finishRecordingSession() {
@@ -367,6 +372,7 @@ export default function App() {
         lo: band.current.filterMode === 'bandpass' || band.current.filterMode === 'highpass' ? band.current.lo : null,
         hi: band.current.filterMode === 'bandpass' || band.current.filterMode === 'lowpass' ? band.current.hi : null,
         gainDb,
+        filterMode: band.current.filterMode,
         material: '',
         note: '',
         ...(pos || {}),
@@ -418,7 +424,7 @@ export default function App() {
 
       const { lo: bLo, hi: bHi, filterMode: fMode, maxF: mF } = band.current
       const binHz = e.sampleRate / e.analyserRaw.fftSize
-      const spec = e.rawSpec
+      const spec = e.filtSpec
       const peakHz = findPeakHz(spec, binHz, bLo, bHi, mF, fMode)
       live.current = { minDb, curDb: filtDb, peakHz }
 
@@ -435,6 +441,7 @@ export default function App() {
           mode: fMode,
           lo: bLo,
           hi: bHi,
+          rawSpec: e.rawSpec,
         })
         drawWaterfall(fallCanvas.current, spec, binHz, mF)
       }
@@ -455,11 +462,7 @@ export default function App() {
     return () => cancelAnimationFrame(raf)
   }, [running])
 
-  const strongestId = points.reduce((best, p) => {
-    if (p.minDb == null || !Number.isFinite(p.minDb)) return best
-    if (!best || p.minDb > best.minDb) return p
-    return best
-  }, null)?.id
+  const { strongestId, refDb } = summarizePoints(points)
 
   const statusText = running
     ? isDemo
@@ -541,29 +544,29 @@ export default function App() {
         <div className="stage-col">
           {/* Telemetry Meters Strip */}
           <section className={`meters ${mobileTab === 'points' ? 'mobile-hidden' : ''}`} aria-label="Medições acústicas">
-            <div className="meter highlight">
-              <span className="meter-label">Nível Mínimo ({MIN_WINDOW_S}s)</span>
-              <strong className="meter-value">
-                {formatMetric(readout.minDb)} <small>dBFS</small>
-              </strong>
+            <div className="meter highlight intensity-meter">
+              <span className="meter-label">Intensidade do vazamento</span>
+              <div className="intensity-track" aria-hidden="true">
+                <div className="intensity-fill" style={{ width: `${intensityPercent(readout.minDb == null ? null : readout.minDb - gainDb)}%` }} />
+              </div>
+              <span className="meter-sub">
+                {readout.minDb == null
+                  ? 'Inicie a escuta'
+                  : `${formatMetric(readout.minDb - gainDb)} dB · menor nível em ${MIN_WINDOW_S}s, sem o ganho`}
+              </span>
             </div>
             <div className="meter">
-              <span className="meter-label">Nível Atual</span>
-              <strong className="meter-value">
-                {formatMetric(readout.curDb)} <small>dBFS</small>
-              </strong>
-            </div>
-            <div className="meter">
-              <span className="meter-label">Pico na Faixa</span>
+              <span className="meter-label">Frequência mais forte</span>
               <strong className="meter-value">
                 {formatMetric(readout.peakHz, 0)} <small>Hz</small>
               </strong>
             </div>
             <div className={`meter ${readout.clip ? 'clip' : ''}`}>
-              <span className="meter-label">Saturação</span>
+              <span className="meter-label">Entrada</span>
               <strong className="meter-value">
-                {readout.clip ? 'CLIPANDO' : 'Nominal'}
+                {readout.clip ? 'Saturando' : running ? 'OK' : '—'}
               </strong>
+              {readout.clip && <span className="meter-sub">Baixe o ganho de entrada</span>}
             </div>
           </section>
 
@@ -832,7 +835,7 @@ export default function App() {
               <div className="panel-heading-group">
                 <h2 className="panel-title">Filtros Digitais & Ganho</h2>
                 <span className="panel-meta">
-                  {FILTER_MODES.find((m) => m.id === filterMode)?.hint || 'Butterworth 8ª ordem (48 dB/oitava)'}
+                  {FILTER_MODES.find((m) => m.id === filterMode)?.hint}
                 </span>
               </div>
             </div>
@@ -864,13 +867,14 @@ export default function App() {
                   type="button"
                   className="seg-btn"
                   onClick={() => {
+                    // Faixa de 2/3 de oitava centrada no pico (1/3 de oitava para cada lado).
                     const p = Math.round(readout.peakHz)
-                    setLo(Math.max(20, p - 250))
-                    setHi(Math.min(6000, p + 250))
+                    setLo(Math.max(20, Math.round(p / MIN_BAND_RATIO)))
+                    setHi(Math.min(8000, Math.round(p * MIN_BAND_RATIO)))
                     setPreset('custom')
                     setFilterMode('bandpass')
                   }}
-                  title="Isola ±250 Hz em volta da frequência de pico atual"
+                  title="Isola uma faixa em volta da frequência mais forte agora"
                 >
                   🎯 Auto-Sintonia no Pico ({Math.round(readout.peakHz)} Hz)
                 </button>
@@ -899,7 +903,7 @@ export default function App() {
             <div className="sliders-stack">
               <label className={`slider-field ${!hpEnabled ? 'is-disabled' : ''}`}>
                 <div className="range-label-row">
-                  <span>Corte Grave (High-Pass)</span>
+                  <span>Cortar graves abaixo de</span>
                   <span className="range-val">{hpEnabled ? `${lo} Hz` : 'Desativado (10 Hz)'}</span>
                 </div>
                 <input
@@ -909,10 +913,10 @@ export default function App() {
                   step="10"
                   value={lo}
                   disabled={!hpEnabled}
-                  aria-label="Corte Grave High-Pass em Hz"
+                  aria-label="Cortar graves abaixo de (Hz)"
                   onChange={(e) => {
                     setPreset('custom')
-                    const next = clampBand(lo, hi, 'lo', +e.target.value, 50, filterMode)
+                    const next = clampBand(lo, hi, 'lo', +e.target.value, MIN_BAND_RATIO, filterMode)
                     setLo(next.lo)
                     setHi(next.hi)
                   }}
@@ -921,7 +925,7 @@ export default function App() {
 
               <label className={`slider-field ${!lpEnabled ? 'is-disabled' : ''}`}>
                 <div className="range-label-row">
-                  <span>Corte Agudo (Low-Pass)</span>
+                  <span>Cortar agudos acima de</span>
                   <span className="range-val">{lpEnabled ? `${hi} Hz` : 'Desativado (Nyquist)'}</span>
                 </div>
                 <input
@@ -931,10 +935,10 @@ export default function App() {
                   step="10"
                   value={hi}
                   disabled={!lpEnabled}
-                  aria-label="Corte Agudo Low-Pass em Hz"
+                  aria-label="Cortar agudos acima de (Hz)"
                   onChange={(e) => {
                     setPreset('custom')
-                    const next = clampBand(lo, hi, 'hi', +e.target.value, 50, filterMode)
+                    const next = clampBand(lo, hi, 'hi', +e.target.value, MIN_BAND_RATIO, filterMode)
                     setLo(next.lo)
                     setHi(next.hi)
                   }}
@@ -1055,13 +1059,6 @@ export default function App() {
               </div>
             )}
 
-            {!running && (
-              <div className="demo-trigger-row">
-                <button type="button" className="btn-secondary btn-full" onClick={() => start(true)}>
-                  Ativar Simulação de Vazamento (Modo Demo)
-                </button>
-              </div>
-            )}
           </section>
           </details>
 
@@ -1104,6 +1101,7 @@ export default function App() {
       <PointModal
         point={selectedPoint}
         isStrongest={selectedPoint?.id === strongestId}
+        relativeText={selectedPoint ? formatRelativeDb(pointLevelDb(selectedPoint), refDb) : '—'}
         onSave={updatePoint}
         onDelete={(id) => setPoints((prev) => prev.filter((p) => p.id !== id))}
         onClose={() => setSelectedPoint(null)}

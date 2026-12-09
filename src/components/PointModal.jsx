@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Modal } from './Modal'
-import { formatMetric } from '../utils/acoustics'
+import { describePointFilter, formatMetric, pointLevelDb } from '../utils/acoustics'
 import { IconExternal, IconTrash } from './Icons'
 
 const PIPE_OPTIONS = [
@@ -12,7 +12,7 @@ const PIPE_OPTIONS = [
   'Outro',
 ]
 
-export function PointModal({ point, isStrongest, onSave, onDelete, onClose }) {
+export function PointModal({ point, isStrongest, onSave, onDelete, onClose, relativeText }) {
   const [name, setName] = useState('')
   const [material, setMaterial] = useState('')
   const [note, setNote] = useState('')
@@ -95,27 +95,25 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose }) {
     >
       <div className="point-telemetry-grid">
         <div className="point-stat">
-          <span className="point-stat-label">Nível mínimo (3s)</span>
+          <span className="point-stat-label">Intensidade (sem o ganho)</span>
           <strong className={`point-stat-val ${isStrongest ? 'accent-amber' : ''}`}>
-            {formatMetric(point.minDb)} <small>dBFS</small>
+            {formatMetric(pointLevelDb(point))} <small>dB</small>
           </strong>
         </div>
         <div className="point-stat">
-          <span className="point-stat-label">Nível instantâneo</span>
-          <strong className="point-stat-val">
-            {formatMetric(point.curDb)} <small>dBFS</small>
-          </strong>
+          <span className="point-stat-label">Comparado ao primeiro ponto</span>
+          <strong className="point-stat-val">{relativeText}</strong>
         </div>
         <div className="point-stat">
-          <span className="point-stat-label">Frequência de pico</span>
+          <span className="point-stat-label">Frequência mais forte</span>
           <strong className="point-stat-val">
             {formatMetric(point.peakHz, 0)} <small>Hz</small>
           </strong>
         </div>
         <div className="point-stat">
-          <span className="point-stat-label">Filtro & Ganho</span>
+          <span className="point-stat-label">Filtro e ganho usados</span>
           <strong className="point-stat-val">
-            {point.lo ? `${point.lo}–${point.hi} Hz` : 'Bypass'} · {point.gainDb > 0 ? '+' : ''}{point.gainDb ?? 0} dB
+            {describePointFilter(point)} · {point.gainDb > 0 ? '+' : ''}{point.gainDb ?? 0} dB
           </strong>
         </div>
       </div>

@@ -2152,3 +2152,32 @@ td:first-child {
   border: none;
   border-radius: 0 0 12px 12px;
 }
+
+/* Medidor principal de intensidade */
+.intensity-meter {
+  grid-column: span 2;
+}
+.intensity-track {
+  height: 14px;
+  margin: 8px 0 6px;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.15);
+  overflow: hidden;
+}
+.intensity-fill {
+  height: 100%;
+  border-radius: 7px;
+  background: linear-gradient(90deg, #0ea5e9, #10b981 55%, #f59e0b);
+  transition: width 0.15s linear;
+}
+.meter-sub {
+  display: block;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.points-warning {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #f59e0b;
+}

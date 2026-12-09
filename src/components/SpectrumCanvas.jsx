@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react'
 import {
   SCALE_OPTIONS,
   VIEW_MODES,
-  butterworth8AttenuationDb,
   computeAutoScale,
   computeWaveformStats,
   findTriggerIndex,
@@ -175,24 +174,19 @@ export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOver
     g.stroke()
   }
 
-  // Theoretical 8th-order Butterworth attenuation curve (-48 dB/octave)
-  if (filterOverlay && filterOverlay.mode && filterOverlay.mode !== 'bypass') {
-    const { mode, lo, hi } = filterOverlay
-    const topDb = -32
-    const stepPx = Math.max(2, Math.floor(w / 160))
-    g.strokeStyle = 'rgba(16, 185, 129, 0.72)'
-    g.lineWidth = 1.4 * dpr
-    g.setLineDash([4 * dpr, 3 * dpr])
+  // Som bruto da sonda (antes do filtro), em cinza ao fundo, para comparar com o filtrado.
+  const rawSpec = filterOverlay?.rawSpec
+  if (rawSpec && binHz && filterOverlay.mode !== 'bypass') {
+    const nBins = Math.min(rawSpec.length, Math.ceil(maxF / binHz))
+    g.strokeStyle = 'rgba(148, 163, 184, 0.35)'
+    g.lineWidth = 1.2 * dpr
     g.beginPath()
-    for (let px = 0; px <= w; px += stepPx) {
-      const freq = Math.max(10, (px / w) * maxF)
-      const attDb = butterworth8AttenuationDb(freq, mode, lo, hi)
-      const db = Math.max(dbMin, topDb + attDb)
-      const y = h - ((db - dbMin) / (dbMax - dbMin)) * h
-      px === 0 ? g.moveTo(px, y) : g.lineTo(px, y)
+    for (let i = 1; i < nBins; i++) {
+      const x = ((i * binHz) / maxF) * w
+      const y = h - ((rawSpec[i] - dbMin) / (dbMax - dbMin)) * h
+      i === 1 ? g.moveTo(x, y) : g.lineTo(x, y)
     }
     g.stroke()
-    g.setLineDash([])
   }
 
   // Horizontal dBFS reference grid
@@ -358,10 +352,10 @@ export function SpectrumCanvas({
     activeMode === 'bypass'
       ? `Sem filtro (20–${maxF} Hz)`
       : activeMode === 'highpass'
-        ? `High-Pass > ${lo} Hz`
+        ? `Corta graves abaixo de ${lo} Hz`
         : activeMode === 'lowpass'
-          ? `Low-Pass < ${hi} Hz`
-          : `Band-Pass ${lo}–${hi} Hz`
+          ? `Corta agudos acima de ${hi} Hz`
+          : `Faixa ${lo}–${hi} Hz`
 
   return (
     <section className="panel spectrum-panel">
@@ -442,15 +436,15 @@ export function SpectrumCanvas({
             {viewMode === 'waveform'
               ? 'Ciano: sinal filtrado · Cinza: entrada bruta do mic'
               : viewMode === 'all'
-                ? 'Onda (tempo) + Espectro (dBFS × Hz)'
-                : 'Espectro em tempo real (dBFS × Hz)'}
+                ? 'Azul: som filtrado (o que você ouve) · Cinza: som bruto da sonda'
+                : 'Azul: som filtrado (o que você ouve) · Cinza: som bruto da sonda'}
           </span>
           <span className={running && showSpec ? 'legend-peak' : ''}>
             {viewMode === 'waveform'
               ? 'Auto-escala ativa · Alinhamento por zero-crossing'
               : running
-                ? '--- Pico na faixa selecionada'
-                : 'Área azul: faixa de corte ativa'}
+                ? 'Linha laranja: frequência mais forte na faixa'
+                : 'Área azul: faixa escolhida no filtro'}
           </span>
         </div>
       </div>

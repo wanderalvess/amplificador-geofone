@@ -21,6 +21,11 @@ import {
   PRESETS,
   resolveFilterCutoffs,
   summarizePoints,
+  MIN_BAND_RATIO,
+  pointLevelDb,
+  formatRelativeDb,
+  intensityPercent,
+  describePointFilter,
 } from './acoustics.js'
 
 test('percentile returns null on empty array and computes 10th percentile', () => {
@@ -28,12 +33,19 @@ test('percentile returns null on empty array and computes 10th percentile', () =
   assert.equal(percentile([-80, -70, -60, -50, -40, -30, -20, -10, -90, -100], 0.1), -90)
 })
 
-test('clampBand preserves minimum 50 Hz gap in bandpass and unlocks full range in single-edge modes', () => {
-  assert.deepEqual(clampBand(100, 800, 'lo', 790), { lo: 750, hi: 800 })
-  assert.deepEqual(clampBand(500, 800, 'hi', 510), { lo: 500, hi: 550 })
+test('clampBand keeps at least 1/3 octave in bandpass and unlocks full range in single-edge modes', () => {
+  // 800 / 2^(1/3) = 634.96 -> lo máx. 634
+  assert.deepEqual(clampBand(100, 800, 'lo', 790), { lo: 634, hi: 800 })
+  // 500 * 2^(1/3) = 629.96 -> hi mín. 630
+  assert.deepEqual(clampBand(500, 800, 'hi', 510), { lo: 500, hi: 630 })
   assert.deepEqual(clampBand(100, 800, 'lo', 5), { lo: 20, hi: 800 })
-  assert.deepEqual(clampBand(100, 800, 'lo', 1500, 50, 'highpass'), { lo: 1500, hi: 1550 })
-  assert.deepEqual(clampBand(500, 800, 'hi', 300, 50, 'lowpass'), { lo: 250, hi: 300 })
+  // Corta graves: o limite superior não trava o inferior
+  assert.deepEqual(clampBand(100, 800, 'lo', 1500, MIN_BAND_RATIO, 'highpass'), { lo: 1500, hi: 1890 })
+  // Corta agudos: o limite inferior não trava o superior
+  assert.deepEqual(clampBand(500, 800, 'hi', 300, MIN_BAND_RATIO, 'lowpass'), { lo: 238, hi: 300 })
+  // A faixa 4000–4050 Hz (estreita demais) não é mais possível
+  const r = clampBand(4000, 5000, 'hi', 4050)
+  assert.ok(r.hi / r.lo >= MIN_BAND_RATIO - 0.001)
 })
 
 test('resolveFilterCutoffs configures HP/LP frequencies for bandpass, highpass, lowpass, and bypass', () => {
@@ -93,18 +105,42 @@ test('findPeakHz finds peak within selected band, highpass, lowpass, or full sca
   assert.equal(findPeakHz(spec, 50, 100, 800, 3000, true), 1000)
 })
 
-test('summarizePoints identifies strongest leak candidate by highest minDb', () => {
+test('summarizePoints compares points by level without the input gain', () => {
   const pts = [
-    { id: 1, name: 'P1', minDb: -72.4 },
-    { id: 2, name: 'P2', minDb: -58.1 },
-    { id: 3, name: 'P3', minDb: -65.0 },
+    { id: 1, name: 'P1', minDb: -72.4, gainDb: 0, lo: 100, hi: 800 },
+    { id: 2, name: 'P2', minDb: -58.1, gainDb: 20, lo: 100, hi: 800 }, // -78.1 sem o ganho
+    { id: 3, name: 'P3', minDb: -65.0, gainDb: 0, lo: 100, hi: 800 },
   ]
-  assert.deepEqual(summarizePoints(pts), {
-    validCount: 3,
-    minDb: -72.4,
-    maxDb: -58.1,
-    strongestId: 2,
-  })
+  const s = summarizePoints(pts)
+  assert.equal(s.strongestId, 3)
+  assert.equal(s.refId, 1)
+  assert.equal(s.refDb, -72.4)
+  assert.equal(s.minDb, -78.1)
+  assert.equal(s.mixedFilters, false)
+  assert.equal(formatRelativeDb(pointLevelDb(pts[2]), s.refDb), '+7.4 dB')
+  assert.equal(formatRelativeDb(pointLevelDb(pts[0]), s.refDb), '0 dB')
+})
+
+test('summarizePoints warns when points were measured with different filters', () => {
+  const pts = [
+    { id: 1, minDb: -70, gainDb: 0, filterMode: 'bandpass', lo: 100, hi: 800 },
+    { id: 2, minDb: -60, gainDb: 0, filterMode: 'bandpass', lo: 500, hi: 2000 },
+  ]
+  assert.equal(summarizePoints(pts).mixedFilters, true)
+  assert.equal(summarizePoints([]).strongestId, null)
+})
+
+test('intensityPercent maps dB into a 0–100% bar', () => {
+  assert.equal(intensityPercent(null), 0)
+  assert.equal(intensityPercent(-100), 0)
+  assert.equal(intensityPercent(-60), 50)
+  assert.equal(intensityPercent(0), 100)
+})
+
+test('describePointFilter labels saved points in plain words', () => {
+  assert.equal(describePointFilter({ filterMode: 'bandpass', lo: 100, hi: 800 }), '100–800 Hz')
+  assert.equal(describePointFilter({ lo: null, hi: null }), 'Sem filtro')
+  assert.equal(describePointFilter({ filterMode: 'highpass', lo: 300, hi: null }), '> 300 Hz')
 })
 
 test('pointsToCsv safely quotes commas and quotes in notes and names', () => {
