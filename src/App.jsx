@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioEngine } from './audioEngine'
-import { GEN_TYPES, TestGenerator } from './testGenerator'
 import {
   buildRecordingFilename,
   CHANNEL_MODES,
@@ -30,7 +29,6 @@ import {
   IconInfo,
   IconPin,
   IconPlay,
-  IconRadio,
   IconRecord,
   IconRefresh,
   IconSliders,
@@ -73,7 +71,7 @@ export default function App() {
   const fallCanvas = useRef(null)
   const levels = useRef([])
   const live = useRef({ minDb: null, curDb: null, peakHz: null })
-  const generator = useRef(null)
+  const stopRef = useRef(null)
 
   const [running, setRunning] = useState(false)
   const runningFlag = useRef(false)
@@ -132,12 +130,6 @@ export default function App() {
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
 
-  // Generator state
-  const [genType, setGenType] = useState('leak')
-  const [genOn, setGenOn] = useState(false)
-  const [genVol, setGenVol] = useState(0.3)
-  const [genFreq, setGenFreq] = useState(1000)
-
   const activeFilterMode = abHold ? 'bypass' : filterMode
   const hpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'highpass'
   const lpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'lowpass'
@@ -162,28 +154,13 @@ export default function App() {
     localStorage.setItem('geofone-amp', JSON.stringify(eq))
   }, [eq, running])
 
-  useEffect(() => generator.current?.setVolume(genVol), [genVol])
-  useEffect(() => generator.current?.setFreq(genFreq), [genFreq])
   useEffect(
     () => () => {
-      generator.current?.stop()
       clearInterval(recordTimerRef.current)
       recordingsRef.current.forEach((c) => URL.revokeObjectURL(c.url))
     },
     [],
   )
-
-  async function toggleGenerator(type = genType) {
-    if (!generator.current) generator.current = new TestGenerator()
-    if (genOn && type === genType) {
-      await generator.current.stop()
-      setGenOn(false)
-    } else {
-      await generator.current.start(type, genFreq, genVol)
-      setGenType(type)
-      setGenOn(true)
-    }
-  }
 
   async function refreshDevices() {
     try {
@@ -240,7 +217,7 @@ export default function App() {
       engine.current = e
       e.onTrackEnded = () => {
         if (engine.current !== e) return
-        stop()
+        stopRef.current?.()
         setError('A sonda/interface foi desconectada. Reconecte o cabo USB/P2 e toque em iniciar novamente.')
       }
       levels.current = []
@@ -278,6 +255,8 @@ export default function App() {
       setError(msg)
     }
   }
+
+  stopRef.current = stop
 
   async function stop() {
     if (recording) await finishRecordingSession()

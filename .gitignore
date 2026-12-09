@@ -25,3 +25,8 @@ dist-ssr
 
 .firebase/
 firebase-debug.log
+
+# Variáveis de ambiente locais
+.env
+.env.*
+!.env.example
