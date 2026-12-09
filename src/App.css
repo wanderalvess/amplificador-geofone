@@ -2346,3 +2346,24 @@ input[type='range']::-moz-range-thumb {
     flex: 1 1 100%;
   }
 }
+
+/* Caixas recolhíveis não esticam até a altura do painel vizinho (tablet: 2 colunas) */
+.controls-col > .fold {
+  align-self: start;
+  margin-top: 0;
+}
+
+/* Modos de filtro sempre em 2×2: nunca sobra um botão sozinho nem textos encostados */
+.filter-mode-group {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Tablet: painel de filtros na largura toda, caixas recolhíveis abaixo */
+@media (min-width: 640px) and (max-width: 1023px) {
+  .controls-col > .panel:first-child {
+    grid-column: 1 / -1;
+  }
+  .controls-col > .fold {
+    grid-column: 1 / -1;
+  }
+}
