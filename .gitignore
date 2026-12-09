@@ -30,3 +30,5 @@ firebase-debug.log
 .env
 .env.*
 !.env.example
+android/app/build/
+*.apk

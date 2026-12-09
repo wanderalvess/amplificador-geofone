@@ -7,14 +7,19 @@
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",
     "preview": "vite preview",
-    "deploy": "vite build && npx -y firebase-tools@latest deploy --only hosting"
+    "deploy": "vite build && npx -y firebase-tools@latest deploy --only hosting",
+    "apk": "node scripts/build-apk.mjs"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.6.3",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^6.2.1",
     "vite": "^8.3.6"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }

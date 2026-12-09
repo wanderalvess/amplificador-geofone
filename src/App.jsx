@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioEngine } from './audioEngine'
+import { App as CapApp } from '@capacitor/app'
+import { NativeAudio, NativeAudioEngine, isNativeApp, listNativeInputs, saveFileNative } from './nativeAudioEngine'
 import {
   buildRecordingFilename,
   CHANNEL_MODES,
@@ -64,6 +66,11 @@ function getPosition() {
 }
 
 function downloadBlob(blob, name) {
+  if (isNativeApp) {
+    // A WebView não baixa blobs: o app nativo grava em Downloads/Geofone.
+    saveFileNative(blob, name).catch((err) => console.warn('Falha ao salvar arquivo:', err))
+    return
+  }
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
   a.download = name
@@ -137,6 +144,23 @@ export default function App() {
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
 
+  // Botão Voltar do Android: fecha a janela aberta / volta para Escuta, em vez de fechar o app no meio da escuta.
+  const backState = useRef({})
+  backState.current = { helpOpen, hardwareOpen, selectedPoint, confirmOpen: confirmState.open, mobileTab }
+  useEffect(() => {
+    if (!isNativeApp) return
+    const sub = CapApp.addListener('backButton', () => {
+      const b = backState.current
+      if (b.confirmOpen) setConfirmState({ open: false, type: null, point: null })
+      else if (b.selectedPoint) setSelectedPoint(null)
+      else if (b.helpOpen) setHelpOpen(false)
+      else if (b.hardwareOpen) setHardwareOpen(false)
+      else if (b.mobileTab !== 'listen') setMobileTab('listen')
+      else CapApp.minimizeApp()
+    })
+    return () => sub.then((x) => x.remove())
+  }, [])
+
   const activeFilterMode = abHold ? 'bypass' : filterMode
   const hpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'highpass'
   const lpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'lowpass'
@@ -171,7 +195,7 @@ export default function App() {
 
   async function refreshDevices() {
     try {
-      const list = await navigator.mediaDevices?.enumerateDevices?.()
+      const list = isNativeApp ? await listNativeInputs() : await navigator.mediaDevices?.enumerateDevices?.()
       if (!list) return
       const inputs = list.filter((d) => d.kind === 'audioinput')
       setDevices(inputs)
@@ -199,6 +223,10 @@ export default function App() {
 
   useEffect(() => {
     refreshDevices()
+    if (isNativeApp) {
+      const sub = NativeAudio.addListener('devicechange', refreshDevices)
+      return () => sub.then((s) => s.remove())
+    }
     const md = navigator.mediaDevices
     if (!md?.addEventListener) return
     md.addEventListener('devicechange', refreshDevices)
@@ -207,7 +235,7 @@ export default function App() {
 
   async function start(demoMode = false) {
     setError('')
-    if (!demoMode && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
+    if (!demoMode && !isNativeApp && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
       setError('Abra a página por HTTPS (ou localhost) para acessar o microfone, ou utilize o Modo Demo.')
       return
     }
@@ -215,7 +243,7 @@ export default function App() {
       if (engine.current) {
         await engine.current.stop()
       }
-      const e = new AudioEngine()
+      const e = !demoMode && isNativeApp ? new NativeAudioEngine() : new AudioEngine()
       if (demoMode) {
         await e.startDemo(channelMode)
       } else {
@@ -297,7 +325,7 @@ export default function App() {
     recMetaRef.current = null
 
     if (blob && blob.size > 0) {
-      const ext = blob.type.includes('mp4') ? 'm4a' : 'webm'
+      const ext = blob.type.includes('wav') ? 'wav' : blob.type.includes('mp4') ? 'm4a' : 'webm'
       const filename = buildRecordingFilename({
         filterMode: meta.filterMode,
         lo: meta.lo,
@@ -418,7 +446,7 @@ export default function App() {
     const loop = (now) => {
       const e = engine.current
       if (!e || !e.ctx) return
-      const { filtDb, limiterReductionDb, sourcePeak, chDb } = e.read()
+      const { filtDb, limiterReductionDb, sourcePeak, chDb, speakerMuted } = e.read()
       const inputDb = e.hardwareChannels >= 2 ? Math.max(chDb[0], chDb[1]) : chDb[0]
       const t = now / 1000
       levels.current.push({ t, db: filtDb })
@@ -460,6 +488,7 @@ export default function App() {
           inputDb,
           chDb,
           limiterDb: limiterReductionDb || 0,
+          speakerMuted: !!speakerMuted,
         })
       }
       raf = requestAnimationFrame(loop)
@@ -745,7 +774,7 @@ export default function App() {
                 onClick={() => setMonitor(!monitor)}
               >
                 {monitor ? <IconHeadphones size={16} /> : <IconVolumeOff size={16} />}
-                <span>{monitor ? 'Retorno Ativo' : 'Mudo'}</span>
+                <span>{readout.speakerMuted && monitor ? 'Conecte o fone' : monitor ? 'Retorno Ativo' : 'Mudo'}</span>
               </button>
               <button
                 type="button"

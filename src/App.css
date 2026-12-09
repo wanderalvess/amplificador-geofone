@@ -67,7 +67,7 @@ a:focus-visible {
   min-height: 100dvh;
   max-width: 1380px;
   margin: 0 auto;
-  padding: 16px 20px 40px;
+  padding: calc(16px + env(safe-area-inset-top)) 20px 40px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1809,7 +1809,7 @@ td:first-child {
 /* ================= MOBILE BREAKPOINT (<= 639px) ================= */
 @media (max-width: 639px) {
   .app-shell {
-    padding: 12px 14px calc(76px + env(safe-area-inset-bottom));
+    padding: calc(12px + env(safe-area-inset-top)) 14px calc(76px + env(safe-area-inset-bottom));
     gap: 12px;
   }
 
