@@ -2412,3 +2412,53 @@ input[type='range']::-moz-range-thumb {
   border-color: rgba(245, 158, 11, 0.55);
   background: rgba(245, 158, 11, 0.12);
 }
+
+/* Celulares estreitos (≤ 380 px de CSS): tela pequena ou "Tamanho de exibição" alto no Android,
+   comum em Poco/Xiaomi. Nada pode ser cortado nem empurrar os controles para fora. */
+@media (max-width: 380px) {
+  body {
+    font-size: 14px;
+  }
+  .app-shell {
+    padding-left: 10px;
+    padding-right: 10px;
+    gap: 10px;
+  }
+  /* Só o logo: o nome não cabe ao lado dos três botões */
+  .brand-text {
+    display: none;
+  }
+  .topbar-cta {
+    padding: 8px 12px;
+    font-size: 14px;
+  }
+  .meters {
+    gap: 6px;
+  }
+  .meter {
+    padding: 10px;
+  }
+  .meter-label {
+    white-space: normal;
+    font-size: 11.5px;
+    line-height: 1.25;
+  }
+  .seg-btn {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+  .panel-title {
+    font-size: 16px;
+  }
+  /* Botões de ação não podem empurrar a tela para o lado: quebram a linha */
+  .quick-action-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-action-strip button {
+    min-width: 0;
+    white-space: normal;
+    line-height: 1.2;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}

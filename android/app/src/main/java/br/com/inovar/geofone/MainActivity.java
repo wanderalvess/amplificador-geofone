@@ -17,5 +17,10 @@ public class MainActivity extends BridgeActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // Botões de volume controlam o áudio de mídia (fone), não a campainha.
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        // A WebView aplica o "Tamanho da fonte" do Android ao texto e estoura o layout
+        // em aparelhos com fonte grande. O app já tem tamanhos pensados para campo.
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setTextZoom(100);
+        }
     }
 }
