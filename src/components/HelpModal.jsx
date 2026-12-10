@@ -9,7 +9,7 @@ const HELP_TABS = [
   { id: 'usb', label: 'USB & Conexões' },
 ]
 
-export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature }) {
+export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature, onReplayIntro }) {
   const [tab, setTab] = useState('overview')
 
   return (
@@ -31,8 +31,8 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature }
           >
             Ver Diagnóstico Ativo
           </button>
-          <button type="button" className="primary" onClick={onClose}>
-            Fechar Guia
+          <button type="button" className="primary" onClick={() => onReplayIntro?.()}>
+            Rever introdução
           </button>
         </div>
       }

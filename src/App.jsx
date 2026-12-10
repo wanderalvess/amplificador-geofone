@@ -51,6 +51,7 @@ import { AcousticPointsPanel } from './components/AcousticPointsPanel'
 import { PointModal } from './components/PointModal'
 import { ConfirmModal } from './components/ConfirmModal'
 import { HardwareModal } from './components/HardwareModal'
+import { Onboarding, ONBOARDING_KEY, sourceOfLabel } from './components/Onboarding'
 import { HelpModal } from './components/HelpModal'
 import './App.css'
 
@@ -93,7 +94,21 @@ export default function App() {
   const [isDemo, setIsDemo] = useState(false)
   const [error, setError] = useState('')
   const [devices, setDevices] = useState([])
-  const [deviceId, setDeviceId] = useState('')
+  // Lembra a origem escolhida entre aberturas (se o aparelho sumir, refreshDevices volta ao padrão).
+  const [deviceId, setDeviceId] = useState(() => {
+    try {
+      return localStorage.getItem('geofone-device') || ''
+    } catch {
+      return ''
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('geofone-device', deviceId)
+    } catch {
+      /* ignore */
+    }
+  }, [deviceId])
   const knownInputs = useRef(null)
   const [channelMode, setChannelMode] = useState('mix')
   const [info, setInfo] = useState(null)
@@ -143,15 +158,34 @@ export default function App() {
   const [confirmState, setConfirmState] = useState({ open: false, type: null, point: null })
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  // Introdução na primeira abertura; depois só pelo botão "Rever introdução" ou "Trocar fonte".
+  const [onb, setOnb] = useState(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) ? null : { sourceOnly: false }
+    } catch {
+      return { sourceOnly: false }
+    }
+  })
+  const closeOnboarding = () => {
+    try {
+      localStorage.setItem(ONBOARDING_KEY, '1')
+    } catch {
+      /* ignore */
+    }
+    setOnb(null)
+  }
 
   // Botão Voltar do Android: fecha a janela aberta / volta para Escuta, em vez de fechar o app no meio da escuta.
   const backState = useRef({})
-  backState.current = { helpOpen, hardwareOpen, selectedPoint, confirmOpen: confirmState.open, mobileTab }
+  const closeOnbRef = useRef(null)
+  closeOnbRef.current = closeOnboarding
+  backState.current = { onbOpen: !!onb, helpOpen, hardwareOpen, selectedPoint, confirmOpen: confirmState.open, mobileTab }
   useEffect(() => {
     if (!isNativeApp) return
     const sub = CapApp.addListener('backButton', () => {
       const b = backState.current
-      if (b.confirmOpen) setConfirmState({ open: false, type: null, point: null })
+      if (b.onbOpen) closeOnbRef.current?.()
+      else if (b.confirmOpen) setConfirmState({ open: false, type: null, point: null })
       else if (b.selectedPoint) setSelectedPoint(null)
       else if (b.helpOpen) setHelpOpen(false)
       else if (b.hardwareOpen) setHardwareOpen(false)
@@ -233,7 +267,7 @@ export default function App() {
     return () => md.removeEventListener('devicechange', refreshDevices)
   }, [])
 
-  async function start(demoMode = false) {
+  async function start(demoMode = false, deviceOverride) {
     setError('')
     if (!demoMode && !isNativeApp && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
       setError('Abra a página por HTTPS (ou localhost) para acessar o microfone, ou utilize o Modo Demo.')
@@ -247,7 +281,7 @@ export default function App() {
       if (demoMode) {
         await e.startDemo(channelMode)
       } else {
-        await e.start(deviceId, channelMode)
+        await e.start(deviceOverride ?? deviceId, channelMode)
       }
       engine.current = e
       e.onTrackEnded = () => {
@@ -510,6 +544,15 @@ export default function App() {
     ),
   )
 
+  const selectedDevice = devices.find((d) => d.deviceId === deviceId)
+  const sourceLabel = isDemo ? 'Simulação (Modo Demo)' : running ? info?.label : selectedDevice?.label
+  const sourceKind = isDemo ? 'demo' : sourceOfLabel(sourceLabel)
+  const sourceText = isDemo
+    ? 'Simulação (Modo Demo)'
+    : sourceLabel
+      ? `${sourceKind === 'mic' ? 'Microfone do celular (só para teste)' : sourceLabel}`
+      : 'Padrão do celular — toque para escolher a sonda'
+
   const statusText = running
     ? isDemo
       ? '● Simulação ativa'
@@ -589,6 +632,16 @@ export default function App() {
         {/* Left / Primary Diagnostic Stage */}
         <div className="stage-col">
           {/* Telemetry Meters Strip */}
+          {/* De onde vem o som agora — sempre visível, com atalho para trocar */}
+          <button
+            type="button"
+            className={`source-chip ${mobileTab === 'listen' ? '' : 'mobile-hidden'} ${sourceKind === 'mic' && !isDemo ? 'warn' : ''}`}
+            onClick={() => setOnb({ sourceOnly: true })}
+          >
+            <span className="source-chip-label">Origem do som</span>
+            <span className="source-chip-value">{sourceText}</span>
+            <span className="source-chip-action">Trocar</span>
+          </button>
           <section className={`meters ${mobileTab === 'points' ? 'mobile-hidden' : ''}`} aria-label="Medições acústicas">
             <div className="meter highlight intensity-meter">
               <span className="meter-label">Intensidade do vazamento</span>
@@ -1212,7 +1265,29 @@ export default function App() {
         isDemo={isDemo}
       />
 
+      <Onboarding
+        open={!!onb}
+        sourceOnly={!!onb?.sourceOnly}
+        devices={devices}
+        onRefreshDevices={refreshDevices}
+        onClose={closeOnboarding}
+        onDemo={() => {
+          closeOnboarding()
+          start(true)
+        }}
+        onFinish={(id) => {
+          closeOnboarding()
+          setDeviceId(id)
+          setMobileTab('listen')
+          start(false, id)
+        }}
+      />
+
       <HelpModal
+        onReplayIntro={() => {
+          setHelpOpen(false)
+          setOnb({ sourceOnly: false })
+        }}
         open={helpOpen}
         onClose={() => setHelpOpen(false)}
         onOpenDiagnostics={() => setHardwareOpen(true)}
