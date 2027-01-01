@@ -65,7 +65,7 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature, 
             <div className="help-flow-step">
               <span className="help-step-num">02</span>
               <div>
-                <strong>Seleção de Canal & Pré-Amp</strong>
+                <strong>Seleção de Canal & Ganho da Sonda</strong>
                 <p>Permite escolher Canal 1, Canal 2 ou soma L+R em interfaces USB estéreo e ajustar o ganho de entrada antes do filtro.</p>
               </div>
             </div>
@@ -80,7 +80,7 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature, 
               <span className="help-step-num">04</span>
               <div>
                 <strong>Proteção Auditiva & Nível Mínimo (3s)</strong>
-                <p>Um compressor/limiter trava picos bruscos (batida da haste). O indicador principal é o <strong>Nível Mínimo (3s)</strong>: ruídos passageiros somem, mas o vazamento mantém o piso sonoro elevado.</p>
+                <p>Um compressor/limiter trava picos bruscos (batida da haste). A <strong>Intensidade do vazamento</strong> usa o menor nível dos últimos 3 s: ruídos passageiros somem, mas o vazamento mantém o piso sonoro elevado.</p>
               </div>
             </div>
           </div>
@@ -92,7 +92,7 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature, 
             </div>
             <div className="help-tip-box">
               <strong>Teste A/B rápido</strong>
-              <p>Segure o botão de Teste A/B para ouvir o áudio sem filtro e confirmar se o som é contínuo ou interferência externa.</p>
+              <p>Em Filtros, mantenha pressionado o botão amarelo para ouvir sem filtro e confirmar se o som é contínuo ou interferência externa.</p>
             </div>
           </div>
         </div>
@@ -230,7 +230,7 @@ export function HelpModal({ open, onClose, onOpenDiagnostics, onApplySignature, 
           <div className="help-callout-grid">
             <div className="help-tip-box">
               <strong>Android (USB-C / OTG)</strong>
-              <p>O Chrome nem sempre muda automaticamente para a placa USB-C. Após plugar, toque em <strong>Atualizar</strong> na Entrada de Áudio e selecione o dispositivo USB na lista.</p>
+              <p>O Chrome nem sempre muda automaticamente para a placa USB-C. Após plugar, toque em <strong>Trocar</strong>, em Origem do som, e escolha <strong>Sonda USB</strong>.</p>
             </div>
             <div className="help-tip-box">
               <strong>iPhone / iPad (iOS Safari)</strong>

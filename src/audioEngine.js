@@ -1,5 +1,11 @@
 import { MASTER_GAIN_DEFAULT_DB, computeChannelGains, dbToLinearGain, resolveFilterCutoffs } from './utils/acoustics'
 
+// resume() pode nunca responder (iOS fora de um toque): não deixa a tela presa em "Abrindo…".
+async function resumeContext(ctx) {
+  if (ctx.state !== 'suspended') return
+  await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1500))])
+}
+
 // Signal chain:
 // mic/USB/P2 -> [ChannelSplitter(L,R) -> chGain(L,R)] -> inputGain -> [analyserRaw]
 //                                                                  -> HP x4 -> LP x4 -> [analyserFilt] -> volume -> limiter -> clipper -> fone
@@ -41,6 +47,8 @@ export class AudioEngine {
         },
       })
     } catch (err) {
+      // Permissão negada: tentar de novo só abriria o mesmo pedido mais três vezes.
+      if (err.name === 'NotAllowedError' || err.name === 'SecurityError') throw err
       console.warn('Falha ao abrir dispositivo exato, tentando modo compatibilidade:', err)
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({
@@ -88,7 +96,7 @@ export class AudioEngine {
       ctx = new AudioContext(ctxOpts)
     }
     this.ctx = ctx
-    if (ctx.state === 'suspended') await ctx.resume()
+    await resumeContext(ctx)
 
     const src = ctx.createMediaStreamSource(this.stream)
     // Use actual source channelCount if track.getSettings didn't report it
@@ -114,7 +122,7 @@ export class AudioEngine {
 
     const ctx = new AudioContext({ latencyHint: 'interactive' })
     this.ctx = ctx
-    if (ctx.state === 'suspended') await ctx.resume()
+    await resumeContext(ctx)
 
     // Synthesize stereo pipe leak: Ch1 = 540 Hz + pink noise, Ch2 = 1120 Hz + pink noise
     const len = ctx.sampleRate * 4
@@ -241,7 +249,9 @@ export class AudioEngine {
     }
     this.clipper.curve = curve
 
+    // Começa mudo: a UI libera o som depois de aplicar filtros e volume (evita um estalo sem filtro).
     this.monitor = ctx.createGain()
+    this.monitor.gain.value = 0
     this.recordDest = ctx.createMediaStreamDestination()
 
     this.inputGain.connect(this.analyserRaw)

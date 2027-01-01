@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Modal } from './Modal'
-import { describePointFilter, formatMetric, pointLevelDb } from '../utils/acoustics'
+import { describePointFilter, formatMetric, mapsUrl, pointLevelDb } from '../utils/acoustics'
 import { IconExternal, IconTrash } from './Icons'
 
 const PIPE_OPTIONS = [
@@ -12,7 +12,7 @@ const PIPE_OPTIONS = [
   'Outro',
 ]
 
-export function PointModal({ point, isStrongest, onSave, onDelete, onClose, relativeText }) {
+export function PointModal({ point, isStrongest, gpsPending, onSave, onDelete, onClose, relativeText }) {
   const [name, setName] = useState('')
   const [material, setMaterial] = useState('')
   const [note, setNote] = useState('')
@@ -25,7 +25,9 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
       setNote(point.note || '')
       setCopied(false)
     }
-  }, [point])
+    // Só ao trocar de ponto: a chegada do GPS atualiza `point` e não pode apagar o que está sendo digitado.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [point?.id])
 
   if (!point) return null
 
@@ -41,7 +43,7 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
     : '—'
 
   async function copyCoords() {
-    if (!point.lat || !point.lon) return
+    if (point.lat == null || point.lon == null) return
     try {
       await navigator.clipboard.writeText(`${point.lat.toFixed(6)}, ${point.lon.toFixed(6)}`)
       setCopied(true)
@@ -53,8 +55,7 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
 
   function handleSubmit(e) {
     e.preventDefault()
-    onSave({
-      ...point,
+    onSave(point.id, {
       name: name.trim() || point.name,
       material: material.trim(),
       note: note.trim(),
@@ -67,17 +68,14 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
       open={Boolean(point)}
       onClose={onClose}
       title={`Ponto ${point.name}`}
-      subtitle={`Registrado em ${formattedTime}${isStrongest ? ' · Maior intensidade acústica' : ''}`}
+      subtitle={`Registrado em ${formattedTime}${isStrongest ? ' · O mais forte' : ''}${point.demo ? ' · Simulação' : ''}`}
       maxWidth={540}
       footer={
         <div className="modal-footer-split">
           <button
             type="button"
             className="btn-ghost-danger"
-            onClick={() => {
-              onDelete(point.id)
-              onClose()
-            }}
+            onClick={() => onDelete(point)}
           >
             <IconTrash size={15} />
             Excluir ponto
@@ -175,7 +173,7 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
               </button>
               <a
                 className="btn-link"
-                href={`https://maps.google.com/?q=${point.lat},${point.lon}`}
+                href={mapsUrl(point)}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -184,7 +182,9 @@ export function PointModal({ point, isStrongest, onSave, onDelete, onClose, rela
             </div>
           </div>
         ) : (
-          <p className="gps-empty">Coordenadas GPS não disponíveis no momento da captura.</p>
+          <p className="gps-empty">
+            {gpsPending ? 'Buscando a localização…' : 'Ponto salvo sem localização (GPS indisponível ou sem permissão).'}
+          </p>
         )}
       </div>
     </Modal>

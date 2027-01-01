@@ -4,9 +4,23 @@ import {
   VIEW_MODES,
   computeAutoScale,
   computeWaveformStats,
+  formatMetric,
   findTriggerIndex,
   getEffectiveBandRange,
 } from '../utils/acoustics'
+
+// Aba escondida no celular (display: none): não desenha nem encolhe o canvas para 1×1,
+// senão a cascata perdia o histórico ao voltar para a Escuta.
+const isHidden = (c) => !c || !c.clientWidth || !c.clientHeight
+
+// Texto com contorno escuro: continua legível por cima das linhas do gráfico.
+function label(g, text, x, y, dpr) {
+  g.lineWidth = 3 * dpr
+  g.lineJoin = 'round'
+  g.strokeStyle = 'rgba(5, 8, 13, 0.9)'
+  g.strokeText(text, x, y)
+  g.fillText(text, x, y)
+}
 
 function fitCanvas(c) {
   if (!c) return false
@@ -22,7 +36,7 @@ function fitCanvas(c) {
 }
 
 export function drawWaveform(c, filtSamples, rawSamples, options = {}) {
-  if (!c) return
+  if (isHidden(c)) return
   fitCanvas(c)
   const g = c.getContext('2d')
   const { width: w, height: h } = c
@@ -68,7 +82,7 @@ export function drawWaveform(c, filtSamples, rawSamples, options = {}) {
     g.moveTo(x, 0)
     g.lineTo(x, h)
     g.stroke()
-    const ms = ((i / divs) * windowMs).toFixed(1)
+    const ms = formatMetric((i / divs) * windowMs)
     g.fillText(`${ms} ms`, x + 4 * dpr, h - 6 * dpr)
   }
 
@@ -87,7 +101,10 @@ export function drawWaveform(c, filtSamples, rawSamples, options = {}) {
 
   // Secondary raw-input trace when band-pass filter is active
   if (!bypass && rawSamples?.length && rawSamples !== primary) {
-    const rawTrigger = Math.min(trigger, Math.max(0, rawSamples.length - count))
+    // Os dois buffers terminam no mesmo instante, mas o bruto pode ser mais longo:
+    // alinha pelo fim para comparar o mesmo trecho de som.
+    const offset = rawSamples.length - primary.length
+    const rawTrigger = Math.max(0, Math.min(trigger + offset, rawSamples.length - count))
     const step = Math.max(1, Math.floor(count / Math.max(1, w)))
     g.strokeStyle = 'rgba(148, 163, 184, 0.34)'
     g.lineWidth = 1.1 * dpr
@@ -136,14 +153,14 @@ export function drawWaveform(c, filtSamples, rawSamples, options = {}) {
 
   const rightLabel = rawStats.clipping
     ? 'SATURAÇÃO (CLIP)'
-    : `Vpp ${(filtStats.peakToPeak * 100).toFixed(1)}%`
+    : `Vpp ${formatMetric(filtStats.peakToPeak * 100)}%`
   const metrics = g.measureText(rightLabel)
   g.fillStyle = rawStats.clipping ? '#fda4af' : 'rgba(56, 189, 248, 0.85)'
   g.fillText(rightLabel, Math.max(8 * dpr, w - metrics.width - 8 * dpr), 14 * dpr)
 }
 
 export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOverlay = null) {
-  if (!c) return
+  if (isHidden(c)) return
   fitCanvas(c)
   const g = c.getContext('2d')
   const { width: w, height: h } = c
@@ -189,17 +206,17 @@ export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOver
     g.stroke()
   }
 
-  // Horizontal dBFS reference grid
+  // Horizontal dBFS reference grid (os textos são desenhados por último, por cima do sinal)
+  const labels = []
   g.strokeStyle = 'rgba(148, 163, 184, 0.09)'
-  g.fillStyle = 'rgba(148, 163, 184, 0.5)'
-  g.font = `${10 * dpr}px "JetBrains Mono", ui-monospace, monospace`
+  g.lineWidth = 1 * dpr
   for (const db of [-40, -70, -100]) {
     const y = h - ((db - dbMin) / (dbMax - dbMin)) * h
     g.beginPath()
     g.moveTo(0, y)
     g.lineTo(w, y)
     g.stroke()
-    g.fillText(`${db} dB`, 6 * dpr, y - 4 * dpr)
+    labels.push([`${db} dB`, 6 * dpr, y - 4 * dpr])
   }
 
   // Vertical frequency grid
@@ -210,7 +227,7 @@ export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOver
     g.moveTo(x, 0)
     g.lineTo(x, h)
     g.stroke()
-    g.fillText(f >= 1000 ? `${f / 1000}k` : `${f}`, x + 4 * dpr, h - 6 * dpr)
+    labels.push([f >= 1000 ? `${f / 1000}k` : `${f}`, x + 4 * dpr, h - 6 * dpr])
   }
 
   if (spec && binHz) {
@@ -226,7 +243,7 @@ export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOver
     g.stroke()
   }
 
-  if (peakHz) {
+  if (peakHz && peakHz <= maxF) {
     const x = (peakHz / maxF) * w
     g.strokeStyle = '#f59e0b'
     g.lineWidth = 1.5 * dpr
@@ -237,6 +254,10 @@ export function drawSpectrum(c, spec, binHz, maxF, bandRange, peakHz, filterOver
     g.stroke()
     g.setLineDash([])
   }
+
+  g.fillStyle = 'rgba(182, 194, 209, 0.85)'
+  g.font = `${10 * dpr}px "JetBrains Mono", ui-monospace, monospace`
+  for (const [text, x, y] of labels) label(g, text, x, y, dpr)
 }
 
 function hslToRgb(h, s, l) {
@@ -258,8 +279,11 @@ function hslToRgb(h, s, l) {
 }
 
 export function drawWaterfall(c, spec, binHz, maxF) {
-  if (!c) return
-  if (fitCanvas(c)) {
+  if (isHidden(c)) return
+  // Trocar a escala (1,5/3/6 kHz) apaga o histórico: as linhas antigas estariam na posição errada.
+  const rescaled = c._maxF !== maxF
+  c._maxF = maxF
+  if (fitCanvas(c) || rescaled) {
     const g = c.getContext('2d')
     g.fillStyle = '#05080d'
     g.fillRect(0, 0, c.width, c.height)
@@ -301,6 +325,7 @@ export function SpectrumCanvas({
   filterMode = 'bandpass',
   bypass,
   running,
+  starting,
   isDemo,
   onStartMic,
   onStartDemo,
@@ -323,6 +348,7 @@ export function SpectrumCanvas({
       }
       if (showSpec && fallCanvasRef?.current) {
         const fall = fallCanvasRef.current
+        if (isHidden(fall)) return
         fitCanvas(fall)
         const g = fall.getContext('2d')
         g.fillStyle = '#05080d'
@@ -376,6 +402,7 @@ export function SpectrumCanvas({
                   key={m.id}
                   type="button"
                   className={`seg-btn ${viewMode === m.id ? 'active' : ''}`}
+                  aria-pressed={viewMode === m.id}
                   onClick={() => onChangeViewMode(m.id)}
                 >
                   {m.label}
@@ -391,9 +418,10 @@ export function SpectrumCanvas({
                   key={f}
                   type="button"
                   className={`seg-btn ${maxF === f ? 'active' : ''}`}
+                  aria-pressed={maxF === f}
                   onClick={() => onChangeMaxF(f)}
                 >
-                  {f / 1000} kHz
+                  {String(f / 1000).replace('.', ',')} kHz
                 </button>
               ))}
             </div>
@@ -401,51 +429,49 @@ export function SpectrumCanvas({
         </div>
       </div>
 
-      <div ref={wrapperRef} className={`canvas-wrapper view-${viewMode}`}>
-        {showWave && (
-          <canvas ref={waveCanvasRef} className="wave" data-testid="waveform-canvas" />
-        )}
-        {showSpec && (
-          <>
-            <canvas ref={specCanvasRef} className="spec" data-testid="spectrum-canvas" />
-            <canvas ref={fallCanvasRef} className="fall" data-testid="waterfall-canvas" />
-          </>
-        )}
+      <div className="canvas-wrapper">
+        <div ref={wrapperRef} className={`canvas-stage view-${viewMode}`}>
+          {showWave && (
+            <canvas ref={waveCanvasRef} className="wave" data-testid="waveform-canvas" />
+          )}
+          {showSpec && (
+            <>
+              <canvas ref={specCanvasRef} className="spec" data-testid="spectrum-canvas" />
+              <canvas ref={fallCanvasRef} className="fall" data-testid="waterfall-canvas" />
+            </>
+          )}
 
-        {!running && (
-          <div className="canvas-idle-overlay">
-            <div className="canvas-idle-card">
-              <p className="canvas-idle-title">Monitor acústico pronto para captura</p>
-              <p className="canvas-idle-desc">
-                Conecte seu sensor ou ative a simulação de vazamento para visualizar onda, espectro e registrar pontos.
-              </p>
-              <div className="canvas-idle-actions">
-                <button type="button" className="primary" onClick={onStartMic}>
-                  Iniciar Microfone
-                </button>
-                <button type="button" className="btn-secondary" onClick={onStartDemo}>
-                  Modo Demo
-                </button>
+          {!running && (
+            <div className="canvas-idle-overlay">
+              <div className="canvas-idle-card">
+                <p className="canvas-idle-title">Pronto para escutar</p>
+                <p className="canvas-idle-desc">
+                  Ligue a sonda e inicie a escuta, ou veja uma simulação de vazamento para conhecer a tela.
+                </p>
+                <div className="canvas-idle-actions">
+                  <button type="button" className="primary" onClick={onStartMic} disabled={starting}>
+                    {starting ? 'Abrindo…' : 'Iniciar escuta'}
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={onStartDemo} disabled={starting}>
+                    Modo Demo
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="canvas-legend">
           <span>
-            {viewMode === 'waveform'
-              ? 'Ciano: sinal filtrado · Cinza: entrada bruta do mic'
-              : viewMode === 'all'
-                ? 'Azul: som filtrado (o que você ouve) · Cinza: som bruto da sonda'
-                : 'Azul: som filtrado (o que você ouve) · Cinza: som bruto da sonda'}
+            {activeMode === 'bypass'
+              ? 'Azul: som da sonda, sem filtro'
+              : 'Azul: som filtrado (o que você ouve) · Cinza: som bruto da sonda'}
           </span>
-          <span className={running && showSpec ? 'legend-peak' : ''}>
-            {viewMode === 'waveform'
-              ? 'Auto-escala ativa · Alinhamento por zero-crossing'
-              : running
-                ? 'Linha laranja: frequência mais forte na faixa'
-                : 'Área azul: faixa escolhida no filtro'}
-          </span>
+          {showSpec && (running || activeMode !== 'bypass') && (
+            <span className={running ? 'legend-peak' : ''}>
+              {running ? 'Linha laranja: frequência mais forte' : 'Área azul: faixa escolhida no filtro'}
+            </span>
+          )}
         </div>
       </div>
     </section>

@@ -28,6 +28,11 @@ import {
   describePointFilter,
   classifyInputSignal,
   suggestChannel,
+  FREQ_SLIDER_STEPS,
+  freqToSlider,
+  sliderToFreq,
+  nextPointName,
+  pointBarPercent,
 } from './acoustics.js'
 
 test('percentile returns null on empty array and computes 10th percentile', () => {
@@ -119,7 +124,7 @@ test('summarizePoints compares points by level without the input gain', () => {
   assert.equal(s.refDb, -72.4)
   assert.equal(s.minDb, -78.1)
   assert.equal(s.mixedFilters, false)
-  assert.equal(formatRelativeDb(pointLevelDb(pts[2]), s.refDb), '+7.4 dB')
+  assert.equal(formatRelativeDb(pointLevelDb(pts[2]), s.refDb), '+7,4 dB')
   assert.equal(formatRelativeDb(pointLevelDb(pts[0]), s.refDb), '0 dB')
 })
 
@@ -145,19 +150,61 @@ test('describePointFilter labels saved points in plain words', () => {
   assert.equal(describePointFilter({ filterMode: 'highpass', lo: 300, hi: null }), '> 300 Hz')
 })
 
-test('pointsToCsv safely quotes commas and quotes in notes and names', () => {
+test('pointsToCsv writes a spreadsheet that opens correctly in Brazilian Excel', () => {
   const csv = pointsToCsv([
-    { name: 'P1, Calçada', minDb: -61.2, note: 'Som "forte" perto do registro' },
+    { name: 'P1; Calçada', time: new Date(2026, 10, 12, 9, 5, 7).toISOString(), minDb: -61.24, gainDb: 10, peakHz: 541.9, lo: 100, hi: 800, lat: -23.5505, lon: -46.6333, acc: 4.6, note: 'Som "forte" perto' },
+    { name: 'P2', minDb: -61.24, gainDb: 0, lo: 100, hi: 800, note: '=1+1', demo: true },
   ])
-  assert.match(csv, /^name,time,minDb,curDb,peakHz,lo,hi,gainDb,lat,lon,acc,material,note\n/)
-  assert.match(csv, /"P1, Calçada"/)
-  assert.match(csv, /"Som ""forte"" perto do registro"/)
+  assert.ok(csv.startsWith('\uFEFFPonto;Data e hora;Intensidade sem ganho (dB);'))
+  const [, p1, p2] = csv.split('\r\n')
+  assert.equal(
+    p1,
+    '"P1; Calçada";12/11/2026 09:05:07;-71,2;0,0;542;100–800 Hz;10;-23,550500;-46,633300;5;https://maps.google.com/?q=-23.5505,-46.6333;;"Som ""forte"" perto";Medição',
+  )
+  // Sem data nem GPS: células vazias; texto com "=" não vira fórmula.
+  assert.equal(p2, "P2;;-61,2;10,0;;100–800 Hz;0;;;;;;'=1+1;Simulação")
+})
+
+test('nextPointName never repeats a name after deleting points', () => {
+  assert.equal(nextPointName([]), 'P1')
+  assert.equal(nextPointName([{ name: 'P2' }]), 'P3')
+  assert.equal(nextPointName([{ name: 'P3 Registro' }, { name: 'Calçada' }]), 'P4')
+})
+
+test('pointBarPercent keeps tiny differences looking tiny', () => {
+  assert.equal(pointBarPercent(-40, -60, -40), 100)
+  assert.equal(pointBarPercent(-60, -60, -40), 18)
+  assert.ok(pointBarPercent(-40.2, -40.2, -40) > 95)
+  assert.equal(pointBarPercent(-40, -40, -40), 100)
+})
+
+test('frequency sliders are logarithmic and never get stuck with the arrow keys', () => {
+  for (const [min, max] of [[20, 4000], [100, 8000]]) {
+    assert.equal(sliderToFreq(0, min, max), min)
+    assert.equal(sliderToFreq(FREQ_SLIDER_STEPS, min, max), max)
+    for (const dir of [1, -1]) {
+      let f = dir > 0 ? min : max
+      let presses = 0
+      while (f !== (dir > 0 ? max : min)) {
+        const next = sliderToFreq(freqToSlider(f, min, max) + dir, min, max)
+        assert.ok(dir > 0 ? next > f : next < f, `preso em ${f} Hz`)
+        f = next
+        assert.ok(++presses < 200)
+      }
+    }
+  }
+})
+
+test('findPeakHz reports nothing when there is only digital silence', () => {
+  assert.equal(findPeakHz(new Float32Array(100).fill(-Infinity), 50, 100, 800, 8000, 'bandpass'), null)
+  assert.equal(findPeakHz(new Float32Array(100).fill(-140), 50, 100, 800, 8000, 'bandpass'), null)
+  assert.equal(findPeakHz(new Float32Array(100).fill(-60), 50, 4000, 8000, 3000, 'bandpass'), null)
 })
 
 test('formatMetric handles null, NaN, and finite numbers', () => {
   assert.equal(formatMetric(null), '—')
   assert.equal(formatMetric(Number.NaN), '—')
-  assert.equal(formatMetric(-64.28, 1), '-64.3')
+  assert.equal(formatMetric(-64.28, 1), '-64,3')
   assert.equal(formatMetric(820.4, 0), '820')
 })
 
@@ -173,6 +220,16 @@ test('classifyInputDevice detects USB, P2/iRig, Bluetooth, and built-in mics', (
   assert.equal(classifyInputDevice('iRig Headset Mic'), 'P2 / P3 / Interface Analógica')
   assert.equal(classifyInputDevice('AirPods Hands-Free'), 'Bluetooth (não recomendado p/ baixa freq.)')
   assert.equal(classifyInputDevice('MacBook Pro Microphone (Built-in)'), 'Microfone Interno')
+  // Nomes do Chrome no Android e do Safari no iPhone
+  assert.equal(classifyInputDevice('Headset earpiece'), 'Microfone Interno')
+  assert.equal(classifyInputDevice('Speakerphone'), 'Microfone Interno')
+  assert.equal(classifyInputDevice('iPhone Microphone'), 'Microfone Interno')
+  assert.equal(classifyInputDevice('Wired headset'), 'P2 / P3 / Interface Analógica')
+  assert.equal(classifyInputDevice('USB audio'), 'Interface / Microfone USB')
+  assert.equal(classifyInputDevice('Default'), 'Padrão do Sistema')
+  // Nomes do APK: vale o tipo na frente, não o nome do produto
+  assert.equal(classifyInputDevice('USB – USB-C Headphone Jack'), 'Interface / Microfone USB')
+  assert.equal(classifyInputDevice('Microfone interno – SM-A546E'), 'Microfone Interno')
 })
 
 test('findTriggerIndex locates rising zero-crossing for waveform stabilization', () => {

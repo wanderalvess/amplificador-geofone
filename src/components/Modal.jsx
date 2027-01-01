@@ -4,13 +4,20 @@ import { IconClose } from './Icons'
 export function Modal({ open, onClose, title, subtitle, children, footer, maxWidth = 520 }) {
   const titleId = useId()
   const panelRef = useRef(null)
+  // Com a escuta ligada o App re-renderiza ~7×/s e passa um onClose novo a cada vez. Se ele fosse
+  // dependência do efeito, o foco voltaria para o painel no meio da digitação.
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
 
   useEffect(() => {
     if (!open) return
+    const opener = document.activeElement
     const prevOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const onKey = (e) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') onCloseRef.current()
     }
     window.addEventListener('keydown', onKey)
     const focusTimer = setTimeout(() => {
@@ -20,8 +27,9 @@ export function Modal({ open, onClose, title, subtitle, children, footer, maxWid
       clearTimeout(focusTimer)
       document.body.style.overflow = prevOverflow
       window.removeEventListener('keydown', onKey)
+      opener?.focus?.({ preventScroll: true })
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 

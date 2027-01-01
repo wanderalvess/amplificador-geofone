@@ -72,11 +72,13 @@ export class NativeAudioEngine {
     this.hardwareChannels = info.channels
     this._sampleRate = info.sampleRate
     this.trackLabel = info.label
+    // Só a fonte UNPROCESSED garante áudio sem tratamento; nas outras o Android não informa.
+    const processing = info.source === 'unprocessed' ? false : undefined
     this.trackSettings = {
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false,
-      voiceIsolation: false,
+      echoCancellation: processing,
+      noiseSuppression: processing,
+      autoGainControl: processing,
+      voiceIsolation: processing,
       sampleRate: info.sampleRate,
       channelCount: info.channels,
       audioSource: info.source,
