@@ -57,6 +57,12 @@ export const LEAK_SIGNATURES = [
 
 export const SCALE_OPTIONS = [1500, 3000, 6000]
 export const MIN_WINDOW_S = 3
+// Logo após mudar filtro/ganho/canal (ou iniciar), os ganhos ainda estão em transição e os
+// buffers têm som do ajuste anterior: esse trecho não entra na medição.
+export const SETTLE_S = 0.3
+// Limite da análise de pico. Independe do zoom do gráfico: o valor salvo no ponto não pode
+// mudar só porque a tela estava em 1,5 ou 6 kHz. (O APK só envia espectro até 8 kHz.)
+export const MAX_ANALYSIS_HZ = 8000
 export const STORAGE_KEY = 'geofone-mvp-points'
 
 export function percentile(values, p) {
@@ -73,7 +79,7 @@ export function colorForDb(db) {
 }
 
 export function formatMetric(v, decimals = 1) {
-  return v == null || !Number.isFinite(v) ? '—' : v.toFixed(decimals)
+  return v == null || !Number.isFinite(v) ? '—' : v.toFixed(decimals).replace('.', ',')
 }
 
 export const FILTER_MODES = [
@@ -99,6 +105,22 @@ export function clampBand(lo, hi, changed, value, minRatio = MIN_BAND_RATIO, fil
   const nextHi = Math.min(8000, Math.max(value, minHi))
   const nextLo = Math.min(lo, Math.max(20, Math.floor(nextHi / minRatio)))
   return { lo: nextLo, hi: nextHi }
+}
+
+// Sliders de frequência em escala logarítmica, como o ouvido: em escala linear, a faixa útil
+// do PVC (40–800 Hz) ficava espremida nos primeiros 10% do curso.
+export const FREQ_SLIDER_STEPS = 100
+
+export function freqToSlider(freq, min, max) {
+  const f = Math.max(min, Math.min(max, freq))
+  return Math.round((Math.log(f / min) / Math.log(max / min)) * FREQ_SLIDER_STEPS)
+}
+
+export function sliderToFreq(pos, min, max) {
+  const p = Math.max(0, Math.min(FREQ_SLIDER_STEPS, pos))
+  const f = min * Math.pow(max / min, p / FREQ_SLIDER_STEPS)
+  const step = f < 100 ? 1 : f < 200 ? 5 : f < 1000 ? 10 : 50
+  return Math.max(min, Math.min(max, Math.round(f / step) * step))
 }
 
 export function resolveFilterCutoffs(filterMode = 'bandpass', lo = 100, hi = 800, nyquist = 24000) {
@@ -139,6 +161,9 @@ export function butterworth8AttenuationDb(freq, filterMode = 'bandpass', lo = 10
   return Math.max(-120, db)
 }
 
+// Abaixo disso não há som de verdade no espectro, só piso digital: não existe "frequência mais forte".
+export const PEAK_FLOOR_DB = -125
+
 export function findPeakHz(spec, binHz, lo, hi, maxF, filterModeOrBypass) {
   if (!spec || !spec.length || !binHz) return null
   const mode = filterModeOrBypass === true ? 'bypass' : filterModeOrBypass === false ? 'bandpass' : (filterModeOrBypass || 'bandpass')
@@ -146,12 +171,13 @@ export function findPeakHz(spec, binHz, lo, hi, maxF, filterModeOrBypass) {
   const fHi = mode === 'bypass' || mode === 'highpass' ? maxF : Math.min(hi, maxF)
   const startBin = Math.max(1, Math.round(fLo / binHz))
   const endBin = Math.min(spec.length - 1, Math.round(fHi / binHz))
-  if (endBin < startBin) return startBin * binHz
+  if (endBin < startBin) return null
 
   let peakBin = startBin
   for (let i = startBin; i <= endBin; i++) {
     if (spec[i] > spec[peakBin]) peakBin = i
   }
+  if (!(spec[peakBin] > PEAK_FLOOR_DB)) return null
   return peakBin * binHz
 }
 
@@ -185,6 +211,19 @@ export function summarizePoints(points) {
   const ref = valid[0]
   const mixedFilters = valid.some((p) => bandKey(p) !== bandKey(ref))
   return { validCount: valid.length, minDb, maxDb, strongestId, refId: ref.id, refDb: pointLevelDb(ref), mixedFilters }
+}
+
+// Altura da barra de um ponto (18–100%). A escala cobre no mínimo 6 dB, senão uma diferença
+// irrelevante (0,2 dB) viraria uma barra cheia ao lado de uma quase vazia.
+export function pointBarPercent(db, minDb, maxDb) {
+  const range = Math.max(6, maxDb - minDb)
+  return 100 - ((maxDb - db) / range) * 82
+}
+
+// Próximo nome livre (P1, P2…): contar os pontos repetiria nomes depois de uma exclusão.
+export function nextPointName(points) {
+  const used = (points || []).map((p) => /^P(\d+)\b/.exec(p.name || '')).filter(Boolean).map((m) => +m[1])
+  return `P${Math.max(0, ...used) + 1}`
 }
 
 // Estado do sinal que chega da sonda/interface (nível RMS antes do ganho, em dBFS).
@@ -229,7 +268,7 @@ export function formatRelativeDb(db, refDb) {
   if (db == null || refDb == null) return '—'
   const d = db - refDb
   if (Math.abs(d) < 0.05) return '0 dB'
-  return `${d > 0 ? '+' : ''}${d.toFixed(1)} dB`
+  return `${d > 0 ? '+' : ''}${formatMetric(d)} dB`
 }
 
 // Converte o nível mínimo (dB) numa barra de 0 a 100% para leitura rápida em campo.
@@ -238,18 +277,57 @@ export function intensityPercent(db, floorDb = -100, ceilDb = -20) {
   return Math.max(0, Math.min(100, ((db - floorDb) / (ceilDb - floorDb)) * 100))
 }
 
-function escapeCsvCell(val) {
-  const str = val == null ? '' : String(val)
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`
-  }
-  return str
+const pad2 = (n) => String(n).padStart(2, '0')
+
+// CSV no formato do Excel/Sheets em português: ";" separa colunas e "," é a vírgula decimal.
+// Com o formato americano, o Excel brasileiro lia -23.55 como -2355 e quebrava os acentos.
+function csvText(val) {
+  let str = val == null ? '' : String(val)
+  // Texto que começa com = + - @ seria executado como fórmula pela planilha.
+  if (/^[=+\-@\t]/.test(str)) str = `'${str}`
+  return /[";\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+}
+
+function csvNumber(val, decimals) {
+  return val == null || !Number.isFinite(val) ? '' : val.toFixed(decimals).replace('.', ',')
+}
+
+function csvDate(iso) {
+  const d = new Date(iso)
+  if (!iso || Number.isNaN(d.getTime())) return ''
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
 }
 
 export function pointsToCsv(points) {
-  const cols = ['name', 'time', 'minDb', 'curDb', 'peakHz', 'lo', 'hi', 'gainDb', 'lat', 'lon', 'acc', 'material', 'note']
-  const rows = (points || []).map((p) => cols.map((c) => escapeCsvCell(p[c])).join(','))
-  return [cols.join(','), ...rows].join('\n')
+  const list = points || []
+  const { refDb } = summarizePoints(list)
+  const relative = (p) => {
+    const db = pointLevelDb(p)
+    return db == null || refDb == null ? null : db - refDb
+  }
+  const cols = [
+    ['Ponto', (p) => csvText(p.name)],
+    ['Data e hora', (p) => csvDate(p.time)],
+    ['Intensidade sem ganho (dB)', (p) => csvNumber(pointLevelDb(p), 1)],
+    ['Comparado ao 1º ponto (dB)', (p) => csvNumber(relative(p), 1)],
+    ['Frequência mais forte (Hz)', (p) => csvNumber(p.peakHz, 0)],
+    ['Filtro', (p) => describePointFilter(p)],
+    ['Ganho de entrada (dB)', (p) => csvNumber(p.gainDb, 0)],
+    ['Latitude', (p) => csvNumber(p.lat, 6)],
+    ['Longitude', (p) => csvNumber(p.lon, 6)],
+    ['Precisão do GPS (m)', (p) => csvNumber(p.acc, 0)],
+    ['Mapa', (p) => (p.lat == null ? '' : mapsUrl(p))],
+    ['Tubulação', (p) => csvText(p.material)],
+    ['Observações', (p) => csvText(p.note)],
+    ['Origem', (p) => (p.demo ? 'Simulação' : 'Medição')],
+  ]
+  const rows = list.map((p) => cols.map(([, get]) => get(p)).join(';'))
+  // BOM: sem ele o Excel não reconhece UTF-8.
+  return '\uFEFF' + [cols.map(([title]) => title).join(';'), ...rows].join('\r\n')
+}
+
+export function mapsUrl(p) {
+  return `https://maps.google.com/?q=${p.lat},${p.lon}`
 }
 
 export const CHANNEL_MODES = {
@@ -271,21 +349,26 @@ export function computeChannelGains(mode, hardwareChannels = 1) {
 }
 
 export function classifyInputDevice(label = '') {
-  const s = label.toLowerCase()
-  if (!s) return 'Padrão do Sistema'
-  if (s.includes('simulador')) return 'Simulação Digital'
-  if (s.includes('bluetooth') || s.includes('hands-free') || s.includes('airpods') || s.includes('headset bt')) {
+  const s = label.toLowerCase().trim()
+  const has = (...words) => words.some((w) => s.includes(w))
+  if (!s || s === 'default' || s === 'padrão') return 'Padrão do Sistema'
+  if (has('simulador')) return 'Simulação Digital'
+  // Nomes do APK já vêm com o tipo real na frente ("USB – …", "P2 – …"): valem mais que o nome do produto.
+  if (s.startsWith('usb –')) return 'Interface / Microfone USB'
+  if (s.startsWith('p2 –')) return 'P2 / P3 / Interface Analógica'
+  if (has('bluetooth', 'hands-free', 'airpods', 'headset bt')) {
     return 'Bluetooth (não recomendado p/ baixa freq.)'
   }
-  if (s.includes('irig') || s.includes('trrs') || s.includes('headset') || s.includes('line in') || s.includes('p2') || s.includes('jack')) {
-    return 'P2 / P3 / Interface Analógica'
-  }
-  if (s.includes('usb') || s.includes('scarlett') || s.includes('behringer') || s.includes('umc') || s.includes('focusrite') || s.includes('audio codec') || s.includes('pnp')) {
-    return 'Interface / Microfone USB'
-  }
-  if (s.includes('built-in') || s.includes('interno') || s.includes('internal') || s.includes('macbook') || s.includes('array')) {
+  // Microfones do próprio aparelho. "Headset earpiece" e "Speakerphone" são os nomes que o Chrome
+  // do Android dá a eles; precisam vir antes da regra de "headset" (P2).
+  if (
+    has('built-in', 'interno', 'internal', 'macbook', 'array', 'earpiece', 'speakerphone', 'viva-voz') ||
+    /\b(iphone|ipad)\b/.test(s)
+  ) {
     return 'Microfone Interno'
   }
+  if (has('irig', 'trrs', 'headset', 'line in', 'p2', 'jack')) return 'P2 / P3 / Interface Analógica'
+  if (has('usb', 'scarlett', 'behringer', 'umc', 'focusrite', 'audio codec', 'pnp')) return 'Interface / Microfone USB'
   return 'Entrada de Áudio Externa'
 }
 
@@ -374,8 +457,13 @@ export function formatRecordingTime(totalSeconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
+// Data e hora do aparelho (não UTC): o nome do arquivo precisa bater com o horário do serviço.
+export function fileStamp(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`
+}
+
 export function buildRecordingFilename({ filterMode = 'bandpass', lo = 100, hi = 800, ext = 'webm', timestamp } = {}) {
-  const stamp = (timestamp || new Date().toISOString()).replace(/[:.]/g, '-')
+  const stamp = (timestamp || fileStamp()).replace(/[:.]/g, '-')
   let tag = filterMode
   if (filterMode === 'bandpass') tag = `bandpass-${lo}-${hi}Hz`
   else if (filterMode === 'highpass') tag = `highpass-${lo}Hz`

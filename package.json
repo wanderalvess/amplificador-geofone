@@ -8,6 +8,7 @@
     "dev:celular": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
+    "test": "node --test \"src/**/*.test.js\"",
     "deploy": "vite build && npx -y firebase-tools@latest deploy --only hosting",
     "apk": "node scripts/build-apk.mjs"
   },

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { classifyInputDevice } from '../utils/acoustics'
 import { IconHeadphones, IconPin, IconPlay, IconRadio, IconSliders, IconWaves } from './Icons'
 
@@ -22,8 +22,8 @@ const SOURCES = [
   },
   {
     id: 'mic',
-    title: 'Microfone do celular',
-    desc: 'Usa o microfone do próprio aparelho. Serve para conhecer o app e testar, não para achar vazamento.',
+    title: 'Microfone do aparelho',
+    desc: 'Usa o microfone do celular ou computador. Serve para conhecer o app e testar, não para achar vazamento.',
     tip: 'Capta o ar, não o chão: a leitura não é confiável em campo.',
     match: (label) => classifyInputDevice(label) === 'Microfone Interno',
   },
@@ -35,36 +35,61 @@ export function sourceOfLabel(label) {
   return SOURCES.find((s) => s.match(label || ''))?.id || null
 }
 
-export function Onboarding({ open, sourceOnly = false, devices, onRefreshDevices, onFinish, onDemo, onClose }) {
+export function Onboarding({
+  open,
+  sourceOnly = false,
+  devices,
+  currentDeviceId = '',
+  needsPermission = false,
+  autoMutesSpeaker = false,
+  onRefreshDevices,
+  onAskPermission,
+  onFinish,
+  onDemo,
+  onClose,
+}) {
   // sourceOnly: aberto pelo atalho "Trocar fonte" — só a escolha da origem.
   const steps = sourceOnly ? ['source'] : STEPS
   const [step, setStep] = useState(0)
-  const [picked, setPicked] = useState(null)
+  // Escolha feita pelo usuário; enquanto for null, vale a sugestão automática.
+  const [userPick, setUserPick] = useState(null)
+  const onCloseRef = useRef(onClose)
+  useEffect(() => {
+    onCloseRef.current = onClose
+  })
 
   useEffect(() => {
     if (!open) return
     setStep(0)
+    setUserPick(null)
     onRefreshDevices?.()
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e) => e.key === 'Escape' && onCloseRef.current()
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKey)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sourceOnly])
 
-  const detected = Object.fromEntries(SOURCES.map((s) => [s.id, devices.find((d) => s.match(d.label))]))
-
-  // Sugere sozinho a melhor fonte conectada (USB > P2 > microfone).
-  useEffect(() => {
-    if (!open) return
-    setPicked((cur) => {
-      if (cur && detected[cur]) return cur
-      return SOURCES.find((s) => detected[s.id])?.id || cur || 'mic'
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, devices])
+  // O aparelho já em uso tem preferência quando há mais de um do mesmo tipo.
+  const current = devices.find((d) => d.deviceId && d.deviceId === currentDeviceId)
+  const detected = Object.fromEntries(
+    SOURCES.map((s) => [s.id, current && s.match(current.label) ? current : devices.find((d) => s.match(d.label))]),
+  )
+  // Sugestão: a origem em uso ou, sem escolha anterior, a melhor conectada (USB > P2 > microfone).
+  // Recalculada a cada render porque a lista de aparelhos chega depois da janela abrir.
+  const suggested =
+    (current && sourceOfLabel(current.label)) || SOURCES.find((s) => detected[s.id])?.id || 'mic'
+  const picked = userPick || suggested
 
   if (!open) return null
 
   const name = steps[step]
   const last = step === steps.length - 1
-  const pickedDevice = picked ? detected[picked] : null
+  const pickedDevice = detected[picked]
 
   const finish = () => onFinish(pickedDevice?.deviceId || '', picked)
 
@@ -121,11 +146,15 @@ export function Onboarding({ open, sourceOnly = false, devices, onRefreshDevices
                       role="radio"
                       aria-checked={picked === s.id}
                       className={`onb-source ${picked === s.id ? 'active' : ''}`}
-                      onClick={() => setPicked(s.id)}
+                      onClick={() => setUserPick(s.id)}
                     >
                       <span className="onb-source-head">
                         <span className="onb-source-title">{s.title}</span>
-                        <span className={`onb-badge ${dev ? 'ok' : ''}`}>{dev ? (s.id === 'mic' ? 'Disponível' : 'Conectada') : 'Não detectada'}</span>
+                        <span className={`onb-badge ${dev ? 'ok' : ''}`}>
+                          {dev
+                            ? s.id === 'mic' ? 'Disponível' : 'Conectada'
+                            : needsPermission ? 'A verificar' : s.id === 'mic' ? 'Não detectado' : 'Não detectada'}
+                        </span>
                       </span>
                       <span className="onb-source-desc">{s.desc}</span>
                       {dev && <span className="onb-source-dev">{dev.label}</span>}
@@ -134,14 +163,22 @@ export function Onboarding({ open, sourceOnly = false, devices, onRefreshDevices
                   )
                 })}
               </div>
-              {picked && !pickedDevice && picked !== 'mic' && (
+              {needsPermission ? (
+                <p className="onb-warn">
+                  O navegador só mostra o que está conectado depois que você libera o microfone.
+                </p>
+              ) : !pickedDevice && picked !== 'mic' && (
                 <p className="onb-warn">
                   Essa sonda não foi detectada. Confira o cabo e toque em <b>Procurar de novo</b>. Se continuar sem
                   aparecer, o app usa a entrada padrão do celular.
                 </p>
               )}
-              <button type="button" className="onb-link" onClick={() => onRefreshDevices?.()}>
-                Procurar de novo
+              <button
+                type="button"
+                className="onb-link"
+                onClick={() => (needsPermission ? onAskPermission?.() : onRefreshDevices?.())}
+              >
+                {needsPermission ? 'Liberar microfone e procurar' : 'Procurar de novo'}
               </button>
             </>
           )}
@@ -153,8 +190,10 @@ export function Onboarding({ open, sourceOnly = false, devices, onRefreshDevices
               </div>
               <h2 className="onb-title">Use fone de ouvido</h2>
               <p className="onb-lead">
-                O som amplificado só sai no fone. Pelo alto-falante ele voltaria para a sonda e viraria microfonia
-                (apito), então o app deixa o retorno mudo até você conectar um fone.
+                Pelo alto-falante, o som amplificado voltaria para a sonda e viraria microfonia (apito).{' '}
+                {autoMutesSpeaker
+                  ? 'Por isso o app deixa o som mudo até você conectar um fone.'
+                  : 'Conecte o fone antes de começar a escutar.'}
               </p>
               <ul className="onb-list">
                 <li>

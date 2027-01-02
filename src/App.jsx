@@ -14,20 +14,27 @@ import {
   intensityPercent,
   summarizePoints,
   classifyInputDevice,
+  fileStamp,
   FILTER_MODES,
   findPeakHz,
   formatMasterGain,
   formatMetric,
   formatRecordingTime,
+  freqToSlider,
+  FREQ_SLIDER_STEPS,
   getEffectiveBandRange,
   MASTER_GAIN_DEFAULT_DB,
   MASTER_GAIN_MAX_DB,
   MASTER_GAIN_MIN_DB,
+  MAX_ANALYSIS_HZ,
   MIN_WINDOW_S,
+  nextPointName,
   percentile,
   pointsToCsv,
   PRESETS,
   RECORDING_DURATIONS,
+  SETTLE_S,
+  sliderToFreq,
   STORAGE_KEY,
 } from './utils/acoustics'
 import {
@@ -66,31 +73,65 @@ function getPosition() {
   })
 }
 
-function downloadBlob(blob, name) {
+// Devolve onde o arquivo foi parar, para avisar na tela.
+async function downloadBlob(blob, name) {
   if (isNativeApp) {
     // A WebView não baixa blobs: o app nativo grava em Downloads/Geofone.
-    saveFileNative(blob, name).catch((err) => console.warn('Falha ao salvar arquivo:', err))
-    return
+    const { path } = await saveFileNative(blob, name)
+    return path
   }
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
   a.download = name
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+  return `Downloads (${name})`
 }
+
+// Armazenamento cheio ou bloqueado (aba anônima) não pode derrubar a tela no meio da escuta.
+function store(key, value) {
+  try {
+    localStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const EMPTY_READOUT = {
+  levelDb: null,
+  peakHz: null,
+  waitS: MIN_WINDOW_S,
+  clip: false,
+  sourcePeak: 0,
+  inputDb: null,
+  chDb: null,
+  limiterDb: 0,
+  speakerMuted: false,
+}
+const LO_RANGE = [20, 4000]
+const HI_RANGE = [100, 8000]
+const MAX_CLIPS = 6
 
 export default function App() {
   const engine = useRef(null)
   const waveCanvas = useRef(null)
   const specCanvas = useRef(null)
   const fallCanvas = useRef(null)
-  const levels = useRef([])
-  const live = useRef({ minDb: null, curDb: null, peakHz: null })
+  // Janela de medição: níveis dos últimos segundos, só com o ajuste atual (key).
+  const win = useRef({ key: '', from: 0, levels: [] })
+  const live = useRef(null)
   const stopRef = useRef(null)
 
   const [running, setRunning] = useState(false)
   const runningFlag = useRef(false)
   runningFlag.current = running
+  const [starting, setStarting] = useState(false)
+  const startingRef = useRef(false)
+  // Conta cada motor de áudio aberto: um motor novo precisa receber todos os ajustes de novo,
+  // mesmo quando a escuta já estava ligada (troca de origem).
+  const [session, setSession] = useState(0)
+  const wakeLock = useRef(null)
   const [isDemo, setIsDemo] = useState(false)
   const [error, setError] = useState('')
   const [devices, setDevices] = useState([])
@@ -103,11 +144,7 @@ export default function App() {
     }
   })
   useEffect(() => {
-    try {
-      localStorage.setItem('geofone-device', deviceId)
-    } catch {
-      /* ignore */
-    }
+    store('geofone-device', deviceId)
   }, [deviceId])
   const knownInputs = useRef(null)
   const [channelMode, setChannelMode] = useState('mix')
@@ -130,12 +167,20 @@ export default function App() {
   })
   const [maxF, setMaxF] = useState(3000)
   const [viewMode, setViewMode] = useState('all')
-  const [readout, setReadout] = useState({ curDb: null, minDb: null, peakHz: null, clip: false, limiterDb: 0 })
+  const [readout, setReadout] = useState(EMPTY_READOUT)
   const [recording, setRecording] = useState(false)
   const [recordDurationSec, setRecordDurationSec] = useState(10)
   const [recordElapsedSec, setRecordElapsedSec] = useState(0)
   const [recordings, setRecordings] = useState([])
-  const [saving, setSaving] = useState(false)
+  const [justSaved, setJustSaved] = useState(false)
+  const [gpsPending, setGpsPending] = useState([])
+  const [toast, setToast] = useState(null)
+  const notify = (text, tone = 'ok') => setToast({ id: Date.now(), text, tone })
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), toast.tone === 'bad' ? 7000 : 4000)
+    return () => clearTimeout(timer)
+  }, [toast])
   const [abHold, setAbHold] = useState(false)
   const recordTimerRef = useRef(null)
   const recMetaRef = useRef(null)
@@ -144,7 +189,8 @@ export default function App() {
 
   const [points, setPoints] = useState(() => {
     try {
-      return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY))
+      return Array.isArray(saved) ? saved : []
     } catch {
       return []
     }
@@ -154,7 +200,8 @@ export default function App() {
   const [mobileTab, setMobileTab] = useState('listen')
 
   // Modals state
-  const [selectedPoint, setSelectedPoint] = useState(null)
+  const [selectedId, setSelectedId] = useState(null)
+  const selectedPoint = points.find((p) => p.id === selectedId) || null
   const [confirmState, setConfirmState] = useState({ open: false, type: null, point: null })
   const [hardwareOpen, setHardwareOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
@@ -167,11 +214,7 @@ export default function App() {
     }
   })
   const closeOnboarding = () => {
-    try {
-      localStorage.setItem(ONBOARDING_KEY, '1')
-    } catch {
-      /* ignore */
-    }
+    store(ONBOARDING_KEY, '1')
     setOnb(null)
   }
 
@@ -186,7 +229,7 @@ export default function App() {
       const b = backState.current
       if (b.onbOpen) closeOnbRef.current?.()
       else if (b.confirmOpen) setConfirmState({ open: false, type: null, point: null })
-      else if (b.selectedPoint) setSelectedPoint(null)
+      else if (b.selectedPoint) setSelectedId(null)
       else if (b.helpOpen) setHelpOpen(false)
       else if (b.hardwareOpen) setHardwareOpen(false)
       else if (b.mobileTab !== 'listen') setMobileTab('listen')
@@ -198,26 +241,29 @@ export default function App() {
   const activeFilterMode = abHold ? 'bypass' : filterMode
   const hpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'highpass'
   const lpEnabled = activeFilterMode === 'bandpass' || activeFilterMode === 'lowpass'
-  const band = useRef({ lo, hi, filterMode: activeFilterMode, maxF })
-  band.current = { lo, hi, filterMode: activeFilterMode, maxF }
+  const band = useRef(null)
+  band.current = { lo, hi, filterMode: activeFilterMode, maxF, gainDb, channelMode, notch: notch5060, isDemo }
   const viewModeRef = useRef(viewMode)
   viewModeRef.current = viewMode
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(points))
+    if (!store(STORAGE_KEY, JSON.stringify(points))) {
+      notify('Não foi possível guardar os pontos neste aparelho. Exporte o CSV antes de fechar.', 'bad')
+    }
   }, [points])
 
-  useEffect(() => engine.current?.setBand(lo, hi, activeFilterMode), [lo, hi, activeFilterMode, running])
-  useEffect(() => engine.current?.setNotch(notch5060 && activeFilterMode !== 'bypass'), [notch5060, activeFilterMode, running])
-  useEffect(() => engine.current?.setChannelMode(channelMode), [channelMode, running])
-  useEffect(() => engine.current?.setInputGainDb(gainDb), [gainDb, running])
-  useEffect(() => engine.current?.setMasterGainDb(masterGainDb), [masterGainDb, running])
-  useEffect(() => engine.current?.setMonitor(monitor), [monitor, running])
+  useEffect(() => engine.current?.setBand(lo, hi, activeFilterMode), [lo, hi, activeFilterMode, session])
+  useEffect(() => engine.current?.setNotch(notch5060 && activeFilterMode !== 'bypass'), [notch5060, activeFilterMode, session])
+  useEffect(() => engine.current?.setChannelMode(channelMode), [channelMode, session])
+  useEffect(() => engine.current?.setInputGainDb(gainDb), [gainDb, session])
+  useEffect(() => engine.current?.setMasterGainDb(masterGainDb), [masterGainDb, session])
   useEffect(() => {
     engine.current?.setEq(eq.bass, eq.mid, eq.treble)
     engine.current?.setBoost(eq.boost)
-    localStorage.setItem('geofone-amp', JSON.stringify(eq))
-  }, [eq, running])
+    store('geofone-amp', JSON.stringify(eq))
+  }, [eq, session])
+  // Por último: o motor começa mudo e só libera o som com os ajustes acima já aplicados.
+  useEffect(() => engine.current?.setMonitor(monitor), [monitor, session])
 
   useEffect(
     () => () => {
@@ -227,6 +273,29 @@ export default function App() {
     [],
   )
 
+  // O navegador solta o bloqueio de tela (e às vezes pausa o áudio) quando a página vai para o fundo.
+  useEffect(() => {
+    if (!running) return
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return
+      keepScreenOn()
+      engine.current?.ctx?.resume?.().catch(() => {})
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [running])
+
+  async function keepScreenOn() {
+    try {
+      const lock = await navigator.wakeLock?.request('screen')
+      // A escuta pode ter parado enquanto o pedido estava em andamento.
+      if (engine.current) wakeLock.current = lock || null
+      else await lock?.release()
+    } catch {
+      /* wake lock is optional */
+    }
+  }
+
   async function refreshDevices() {
     try {
       const list = isNativeApp ? await listNativeInputs() : await navigator.mediaDevices?.enumerateDevices?.()
@@ -234,7 +303,9 @@ export default function App() {
       const inputs = list.filter((d) => d.kind === 'audioinput')
       setDevices(inputs)
 
-      const ids = new Set(inputs.map((d) => d.deviceId))
+      // Antes da permissão do navegador os IDs vêm vazios: não dá para saber o que saiu ou entrou.
+      const ids = new Set(inputs.map((d) => d.deviceId).filter(Boolean))
+      if (!ids.size && inputs.length) return
       const prev = knownInputs.current
       knownInputs.current = ids
       if (runningFlag.current) return
@@ -243,8 +314,7 @@ export default function App() {
       setDeviceId((cur) => (cur && !ids.has(cur) ? '' : cur))
 
       // Nova interface/sonda plugada (ex.: USB): seleciona automaticamente.
-      // Antes da permissão do navegador os IDs vêm vazios — ignora essa primeira leitura.
-      if (prev && [...prev].some(Boolean)) {
+      if (prev) {
         const added = inputs.find(
           (d) => d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && !prev.has(d.deviceId),
         )
@@ -267,29 +337,57 @@ export default function App() {
     return () => md.removeEventListener('devicechange', refreshDevices)
   }, [])
 
-  async function start(demoMode = false, deviceOverride) {
-    setError('')
-    if (!demoMode && !isNativeApp && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
-      setError('Abra a página por HTTPS (ou localhost) para acessar o microfone, ou utilize o Modo Demo.')
-      return
-    }
+  // Web: os nomes dos aparelhos só aparecem depois da permissão do microfone.
+  const needsPermission = !isNativeApp && devices.every((d) => !d.label)
+
+  // Devolve false (e avisa) quando o navegador não pode liberar o microfone neste endereço.
+  function canUseMic() {
+    if (isNativeApp || (window.isSecureContext && navigator.mediaDevices?.getUserMedia)) return true
+    setError('Abra a página por HTTPS (ou localhost) para acessar o microfone, ou utilize o Modo Demo.')
+    return false
+  }
+
+  async function askMicPermission() {
+    if (!canUseMic()) return closeOnboarding()
     try {
-      if (engine.current) {
-        await engine.current.stop()
-      }
-      const e = !demoMode && isNativeApp ? new NativeAudioEngine() : new AudioEngine()
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // Lista antes de soltar o microfone: o Firefox só mostra os nomes com a captura aberta.
+      await refreshDevices()
+      stream.getTracks().forEach((t) => t.stop())
+    } catch (err) {
+      closeOnboarding()
+      setError(startErrorMessage(err))
+    }
+  }
+
+  async function start(demoMode = false, deviceOverride) {
+    // Um toque duplo abriria dois motores de áudio, e só o último poderia ser parado.
+    if (startingRef.current) return
+    setError('')
+    if (!demoMode && !canUseMic()) return
+    startingRef.current = true
+    setStarting(true)
+    let e = null
+    try {
+      // Troca de origem com a escuta ligada: encerra por completo (inclusive salva a gravação em curso).
+      if (engine.current) await stop()
+      e = !demoMode && isNativeApp ? new NativeAudioEngine() : new AudioEngine()
       if (demoMode) {
         await e.startDemo(channelMode)
       } else {
         await e.start(deviceOverride ?? deviceId, channelMode)
       }
+      const opened = e
       engine.current = e
       e.onTrackEnded = () => {
-        if (engine.current !== e) return
+        if (engine.current !== opened) return
         stopRef.current?.()
         setError('A sonda/interface foi desconectada. Reconecte o cabo USB/P2 e toque em iniciar novamente.')
       }
-      levels.current = []
+      win.current = { key: '', from: 0, levels: [] }
+      live.current = null
+      // Entrada mono não tem canal 2: manter "Ch 2" deixaria o fone mudo sem explicação.
+      if (e.hardwareChannels < 2) setChannelMode('mix')
       setIsDemo(demoMode)
       setInfo({
         label: e.trackLabel,
@@ -299,42 +397,54 @@ export default function App() {
         baseLatency: e.ctx.baseLatency,
         outputLatency: e.ctx.outputLatency,
       })
+      setSession((n) => n + 1)
       setRunning(true)
       if (!demoMode) refreshDevices()
-      try {
-        engine.current.wakeLock = await navigator.wakeLock?.request('screen')
-      } catch {
-        /* wake lock is optional */
-      }
+      keepScreenOn()
     } catch (err) {
-      let msg = 'Erro ao inicializar o áudio.'
-      if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        msg = 'Dispositivo de microfone não encontrado. Conecte o sensor/interface ou selecione "Padrão do Sistema".'
-      } else if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        msg = 'Permissão de acesso ao microfone negada. Autorize o microfone no navegador ou teste em Modo Demo.'
-      } else if (err.name === 'NotReadableError' || err.name === 'TrackStartError') {
-        msg = 'O microfone está em uso por outro aplicativo ou bloqueado pelo sistema.'
-      } else if (err.name === 'OverconstrainedError') {
-        msg = 'As configurações exigidas para o microfone não são suportadas por este aparelho.'
-      } else if (err.name === 'SecurityError') {
-        msg = 'Acesso bloqueado por segurança. Acesse através de uma conexão HTTPS.'
-      } else {
-        msg = `${err.name}: ${err.message || 'Erro inesperado ao acessar o microfone'}`
-      }
-      setError(msg)
+      // Solta o microfone se a abertura falhou no meio do caminho.
+      await e?.stop().catch(() => {})
+      setError(startErrorMessage(err))
+    } finally {
+      startingRef.current = false
+      setStarting(false)
+    }
+  }
+
+  function startErrorMessage(err) {
+    switch (err.name) {
+      case 'NotFoundError':
+      case 'DevicesNotFoundError':
+        return 'Entrada de áudio não encontrada. Conecte a sonda e escolha a origem do som de novo.'
+      case 'NotAllowedError':
+      case 'PermissionDeniedError':
+        return isNativeApp
+          ? 'O app está sem permissão para usar o microfone. Libere em Configurações → Apps → Geofone → Permissões.'
+          : 'O navegador está sem permissão para usar o microfone. Libere no cadeado ao lado do endereço, ou teste no Modo Demo.'
+      case 'NotReadableError':
+      case 'TrackStartError':
+        return 'O microfone está em uso por outro aplicativo ou bloqueado pelo sistema.'
+      case 'OverconstrainedError':
+        return 'As configurações exigidas para o microfone não são suportadas por este aparelho.'
+      case 'SecurityError':
+        return 'Acesso bloqueado por segurança. Acesse por um endereço HTTPS.'
+      default:
+        return `Não foi possível iniciar o áudio (${err.message || err.name || 'erro inesperado'}).`
     }
   }
 
   stopRef.current = stop
 
   async function stop() {
-    if (recording) await finishRecordingSession()
+    if (recMetaRef.current) await finishRecordingSession()
+    const e = engine.current
+    engine.current = null
     setRunning(false)
     setIsDemo(false)
-    await engine.current?.wakeLock?.release?.()
-    await engine.current?.stop()
-    engine.current = null
-    setReadout({ curDb: null, minDb: null, peakHz: null, clip: false, limiterDb: 0 })
+    setReadout(EMPTY_READOUT)
+    wakeLock.current?.release?.().catch(() => {})
+    wakeLock.current = null
+    await e?.stop()
   }
 
   function describeFilter(mode, fLo, fHi) {
@@ -353,31 +463,48 @@ export default function App() {
     recordTimerRef.current = null
 
     const elapsedSec = Math.max(0.2, (Date.now() - meta.startMs) / 1000)
-    const blob = await e?.stopRecording()
+    let blob = null
+    try {
+      blob = await e?.stopRecording()
+    } catch (err) {
+      console.warn('Falha ao encerrar a gravação:', err)
+    }
     setRecording(false)
     setRecordElapsedSec(0)
     recMetaRef.current = null
 
-    if (blob && blob.size > 0) {
-      const ext = blob.type.includes('wav') ? 'wav' : blob.type.includes('mp4') ? 'm4a' : 'webm'
-      const filename = buildRecordingFilename({
-        filterMode: meta.filterMode,
-        lo: meta.lo,
-        hi: meta.hi,
-        ext,
-      })
-      const url = URL.createObjectURL(blob)
-      const clip = {
-        id: Date.now(),
-        filename,
-        url,
-        blob,
-        sizeKb: Math.max(1, Math.round(blob.size / 1024)),
-        durationSec: meta.targetSec > 0 ? Math.min(meta.targetSec, elapsedSec) : elapsedSec,
-        filterLabel: describeFilter(meta.filterMode, meta.lo, meta.hi),
-      }
-      setRecordings((prev) => [clip, ...prev].slice(0, 6))
-      downloadBlob(blob, filename)
+    if (!blob?.size) {
+      notify('A gravação saiu vazia e não foi salva. Tente de novo.', 'bad')
+      return
+    }
+    const ext = blob.type.includes('wav') ? 'wav' : blob.type.includes('mp4') ? 'm4a' : 'webm'
+    const filename = buildRecordingFilename({
+      filterMode: meta.filterMode,
+      lo: meta.lo,
+      hi: meta.hi,
+      ext,
+    })
+    const clip = {
+      id: Date.now(),
+      filename,
+      url: URL.createObjectURL(blob),
+      blob,
+      sizeKb: Math.max(1, Math.round(blob.size / 1024)),
+      durationSec: meta.targetSec > 0 ? Math.min(meta.targetSec, elapsedSec) : elapsedSec,
+      filterLabel: describeFilter(meta.filterMode, meta.lo, meta.hi),
+    }
+    const kept = [clip, ...recordingsRef.current]
+    kept.slice(MAX_CLIPS).forEach((c) => URL.revokeObjectURL(c.url))
+    setRecordings(kept.slice(0, MAX_CLIPS))
+    await saveFile(blob, filename, 'Gravação salva em')
+  }
+
+  async function saveFile(blob, filename, okText) {
+    try {
+      notify(`${okText} ${await downloadBlob(blob, filename)}`)
+    } catch (err) {
+      console.warn('Falha ao salvar arquivo:', err)
+      notify(`Não foi possível salvar ${filename} no aparelho.`, 'bad')
     }
   }
 
@@ -385,8 +512,16 @@ export default function App() {
     const e = engine.current
     if (!e) return
     if (!recording) {
-      const started = e.startRecording()
-      if (!started) return
+      let started = false
+      try {
+        started = e.startRecording()
+      } catch (err) {
+        console.warn('Falha ao iniciar a gravação:', err)
+      }
+      if (!started) {
+        notify('Este navegador não consegue gravar áudio.', 'bad')
+        return
+      }
       const startMs = Date.now()
       const targetSec = recordDurationSec
       recMetaRef.current = {
@@ -413,45 +548,57 @@ export default function App() {
   }
 
   function removeRecording(id) {
-    setRecordings((prev) => {
-      const found = prev.find((c) => c.id === id)
-      if (found) URL.revokeObjectURL(found.url)
-      return prev.filter((c) => c.id !== id)
-    })
+    const found = recordings.find((c) => c.id === id)
+    if (found) URL.revokeObjectURL(found.url)
+    setRecordings((prev) => prev.filter((c) => c.id !== id))
   }
 
+  // O ponto é salvo na hora, com a medição deste instante. O GPS pode levar até 8 s e entra depois:
+  // esperar por ele atrasava o trabalho e gravava o filtro que estivesse na tela no fim da espera.
   async function savePoint() {
-    setSaving(true)
-    const snap = { ...live.current }
+    const snap = live.current
+    if (!snap?.stable || justSaved) return
+    setJustSaved(true)
+    setTimeout(() => setJustSaved(false), 1200)
+
+    const { filterMode: mode } = snap
+    const point = {
+      id: Date.now(),
+      name: nextPointName(points),
+      time: new Date().toISOString(),
+      minDb: snap.minDb,
+      curDb: snap.curDb,
+      peakHz: snap.peakHz,
+      lo: mode === 'bandpass' || mode === 'highpass' ? snap.lo : null,
+      hi: mode === 'bandpass' || mode === 'lowpass' ? snap.hi : null,
+      gainDb: snap.gainDb,
+      filterMode: mode,
+      material: '',
+      note: '',
+      ...(snap.isDemo ? { demo: true } : {}),
+    }
+    setPoints((prev) => [...prev, point])
+    const level = `${formatMetric(pointLevelDb(point))} dB`
+    const { refDb: ref } = summarizePoints(points)
+    notify(
+      ref == null
+        ? `${point.name} salvo: ${level}`
+        : `${point.name} salvo: ${level} (${formatRelativeDb(pointLevelDb(point), ref)} em relação ao 1º ponto)`,
+    )
+
+    setGpsPending((ids) => [...ids, point.id])
     const pos = await getPosition()
-    setPoints((p) => [
-      ...p,
-      {
-        id: Date.now(),
-        name: `P${p.length + 1}`,
-        time: new Date().toISOString(),
-        minDb: snap.minDb,
-        curDb: snap.curDb,
-        peakHz: snap.peakHz,
-        lo: band.current.filterMode === 'bandpass' || band.current.filterMode === 'highpass' ? band.current.lo : null,
-        hi: band.current.filterMode === 'bandpass' || band.current.filterMode === 'lowpass' ? band.current.hi : null,
-        gainDb,
-        filterMode: band.current.filterMode,
-        material: '',
-        note: '',
-        ...(pos || {}),
-      },
-    ])
-    setSaving(false)
+    if (pos) setPoints((prev) => prev.map((p) => (p.id === point.id ? { ...p, ...pos } : p)))
+    setGpsPending((ids) => ids.filter((id) => id !== point.id))
   }
 
-  function updatePoint(updated) {
-    setPoints((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+  function updatePoint(id, changes) {
+    setPoints((prev) => prev.map((p) => (p.id === id ? { ...p, ...changes } : p)))
   }
 
   function exportCsv() {
-    const csv = pointsToCsv(points)
-    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'geofone-pontos.csv')
+    const blob = new Blob([pointsToCsv(points)], { type: 'text/csv;charset=utf-8' })
+    saveFile(blob, `geofone-pontos-${fileStamp()}.csv`, 'Planilha salva em')
   }
 
   function choosePreset(key) {
@@ -478,20 +625,34 @@ export default function App() {
     let raf
     let lastUi = 0
     const loop = (now) => {
+      raf = requestAnimationFrame(loop)
       const e = engine.current
       if (!e || !e.ctx) return
       const { filtDb, limiterReductionDb, sourcePeak, chDb, speakerMuted } = e.read()
       const inputDb = e.hardwareChannels >= 2 ? Math.max(chDb[0], chDb[1]) : chDb[0]
       const t = now / 1000
-      levels.current.push({ t, db: filtDb })
-      while (levels.current.length && levels.current[0].t < t - MIN_WINDOW_S) levels.current.shift()
-      const minDb = percentile(levels.current.map((l) => l.db), 0.1)
+      const cfg = band.current
+      const { lo: bLo, hi: bHi, filterMode: fMode, maxF: mF } = cfg
 
-      const { lo: bLo, hi: bHi, filterMode: fMode, maxF: mF } = band.current
+      // Mudou filtro, ganho ou canal: os níveis antigos não valem mais e a medição recomeça.
+      // Sem isso, subir o ganho em 30 dB derrubava a intensidade em 30 dB por 3 s.
+      const key = [fMode, bLo, bHi, cfg.gainDb, cfg.channelMode, cfg.notch].join('|')
+      const w = win.current
+      if (w.key !== key) win.current = { key, from: t + SETTLE_S, levels: [] }
+      else if (t >= w.from) {
+        w.levels.push({ t, db: filtDb })
+        while (w.levels.length && w.levels[0].t < t - MIN_WINDOW_S) w.levels.shift()
+        // Página ficou parada no fundo: só sobrou a amostra de agora, então recomeça a contagem.
+        if (w.levels.length === 1) w.from = t
+      }
+      const { from, levels } = win.current
+      const waitS = Math.min(MIN_WINDOW_S, Math.max(0, from + MIN_WINDOW_S - t))
+      const minDb = percentile(levels.map((l) => l.db), 0.1)
+
       const binHz = e.sampleRate / e.analyserRaw.fftSize
       const spec = e.filtSpec
-      const peakHz = findPeakHz(spec, binHz, bLo, bHi, mF, fMode)
-      live.current = { minDb, curDb: filtDb, peakHz }
+      const peakHz = findPeakHz(spec, binHz, bLo, bHi, MAX_ANALYSIS_HZ, fMode)
+      live.current = { ...cfg, minDb, curDb: filtDb, peakHz, stable: minDb != null && waitS === 0 }
 
       const mode = viewModeRef.current
       if (mode === 'all' || mode === 'waveform') {
@@ -514,8 +675,9 @@ export default function App() {
       if (now - lastUi > 150) {
         lastUi = now
         setReadout({
-          curDb: filtDb,
-          minDb,
+          // Nível sem o ganho de entrada, para valer entre pontos medidos com ganhos diferentes.
+          levelDb: minDb == null ? null : minDb - cfg.gainDb,
+          waitS,
           peakHz,
           clip: sourcePeak >= 0.98,
           sourcePeak,
@@ -525,11 +687,10 @@ export default function App() {
           speakerMuted: !!speakerMuted,
         })
       }
-      raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [running])
+  }, [running, session])
 
   const { strongestId, refDb } = summarizePoints(points)
 
@@ -550,8 +711,13 @@ export default function App() {
   const sourceText = isDemo
     ? 'Simulação (Modo Demo)'
     : sourceLabel
-      ? `${sourceKind === 'mic' ? 'Microfone do celular (só para teste)' : sourceLabel}`
-      : 'Padrão do celular — toque para escolher a sonda'
+      ? sourceKind === 'mic' ? 'Microfone do aparelho (só para teste)' : sourceLabel
+      : 'Padrão do aparelho. Toque para escolher a sonda'
+
+  const measuring = running && readout.waitS > 0
+  const waitText = `${Math.max(1, Math.ceil(readout.waitS))} s`
+  const canSave = running && !measuring && !justSaved
+  const saveLabel = justSaved ? 'Ponto salvo' : measuring ? `Medindo… ${waitText}` : 'Salvar ponto'
 
   const statusText = running
     ? isDemo
@@ -592,10 +758,10 @@ export default function App() {
           </button>
 
           {!running ? (
-            <button type="button" className="primary topbar-cta" onClick={() => start(false)}>
+            <button type="button" className="primary topbar-cta" disabled={starting} onClick={() => start(false)}>
               <IconPlay size={15} />
-              <span className="cta-label-full">Iniciar Escuta</span>
-              <span className="cta-label-short">Escutar</span>
+              <span className="cta-label-full">{starting ? 'Abrindo…' : 'Iniciar escuta'}</span>
+              <span className="cta-label-short">{starting ? 'Abrindo…' : 'Escutar'}</span>
             </button>
           ) : (
             <button type="button" className="danger topbar-cta" onClick={stop}>
@@ -631,7 +797,6 @@ export default function App() {
       <main className="workspace">
         {/* Left / Primary Diagnostic Stage */}
         <div className="stage-col">
-          {/* Telemetry Meters Strip */}
           {/* De onde vem o som agora — sempre visível, com atalho para trocar */}
           <button
             type="button"
@@ -646,12 +811,19 @@ export default function App() {
             <div className="meter highlight intensity-meter">
               <span className="meter-label">Intensidade do vazamento</span>
               <div className="intensity-track" aria-hidden="true">
-                <div className="intensity-fill" style={{ width: `${intensityPercent(readout.minDb == null ? null : readout.minDb - gainDb)}%` }} />
+                <div
+                  className={`intensity-fill ${measuring ? 'measuring' : ''}`}
+                  style={{ '--level': `${intensityPercent(readout.levelDb)}%` }}
+                />
               </div>
               <span className="meter-sub">
-                {readout.minDb == null
+                {!running
                   ? 'Inicie a escuta'
-                  : `${formatMetric(readout.minDb - gainDb)} dB · menor nível em ${MIN_WINDOW_S}s, sem o ganho`}
+                  : readout.levelDb == null
+                    ? 'Medindo… fique parado'
+                    : measuring
+                      ? `${formatMetric(readout.levelDb)} dB · medindo, fique parado ${waitText}`
+                      : `${formatMetric(readout.levelDb)} dB · menor nível em ${MIN_WINDOW_S} s, sem o ganho`}
               </span>
             </div>
             <div className="meter">
@@ -690,13 +862,47 @@ export default function App() {
               {usingBuiltInMic && hasExternalInput && (
                 <div className="connection-alert warn">
                   <span>
-                    Você está ouvindo o microfone do próprio aparelho, não a sonda. Pare a escuta, abra
-                    "Entrada de áudio e canal" e escolha a interface.
+                    Há uma sonda conectada, mas você está ouvindo o microfone do próprio aparelho.
                   </span>
+                  <button type="button" className="btn-compact" onClick={() => setOnb({ sourceOnly: true })}>
+                    Trocar para a sonda
+                  </button>
                 </div>
               )}
             </div>
           ) : null}
+
+          {/* Ações de campo logo abaixo dos medidores: salvar o ponto não pode exigir rolagem */}
+          <div className={`quick-action-strip ${mobileTab === 'listen' ? '' : 'mobile-hidden'}`}>
+            <button type="button" className="primary quick-save-btn" disabled={!canSave} onClick={savePoint}>
+              <IconPin size={16} />
+              <span>{saveLabel}</span>
+            </button>
+            <button
+              type="button"
+              className={monitor ? 'sel' : 'btn-secondary'}
+              aria-pressed={monitor}
+              onClick={() => setMonitor(!monitor)}
+            >
+              {monitor && !readout.speakerMuted ? <IconHeadphones size={16} /> : <IconVolumeOff size={16} />}
+              <span>{!monitor ? 'Fone mudo' : readout.speakerMuted ? 'Conecte o fone' : 'Fone ligado'}</span>
+            </button>
+            <button
+              type="button"
+              className={recording ? 'danger' : 'btn-secondary'}
+              disabled={!running}
+              onClick={toggleRecording}
+            >
+              <IconRecord size={14} />
+              <span>
+                {recording
+                  ? `Parar (${formatRecordingTime(recordDurationSec > 0 ? recordDurationSec - recordElapsedSec : recordElapsedSec)})`
+                  : recordDurationSec > 0
+                    ? `Gravar ${recordDurationSec} s`
+                    : 'Gravar'}
+              </span>
+            </button>
+          </div>
 
           {/* Waveform + Spectrum + Waterfall Canvas */}
           <div className={mobileTab === 'listen' ? '' : 'mobile-hidden'}>
@@ -713,6 +919,7 @@ export default function App() {
               filterMode={activeFilterMode}
               bypass={activeFilterMode === 'bypass'}
               running={running}
+              starting={starting}
               isDemo={isDemo}
               onStartMic={() => start(false)}
               onStartDemo={() => start(true)}
@@ -722,10 +929,10 @@ export default function App() {
             <div className={`master-gain-bar ${!monitor ? 'is-muted' : ''}`}>
               <div className="master-gain-head">
                 <div className="master-gain-title-group">
-                  <span className="master-gain-title">Ganho Master (Saída p/ Fone)</span>
+                  <span className="master-gain-title">Volume do fone</span>
                   {readout.limiterDb < -0.5 && (
                     <span className="limiter-badge" title="Proteção auditiva ativa limitando picos">
-                      Limiter {readout.limiterDb.toFixed(1)} dB
+                      Limitando {formatMetric(readout.limiterDb)} dB
                     </span>
                   )}
                 </div>
@@ -748,13 +955,13 @@ export default function App() {
                 max={MASTER_GAIN_MAX_DB}
                 step="1"
                 value={masterGainDb}
-                aria-label="Ganho Master de Saída em dB"
+                aria-label="Volume do fone em dB"
                 onChange={(e) => setMasterGainDb(+e.target.value)}
               />
               <div className="master-gain-scale" aria-hidden="true">
-                <span>−40 dB (Mudo)</span>
-                <span>0 dB (100%)</span>
-                <span>+24 dB (Boost)</span>
+                <span>Mudo</span>
+                <span className="at-zero">0 dB</span>
+                <span>+24 dB</span>
               </div>
             </div>
 
@@ -768,10 +975,11 @@ export default function App() {
                   <button
                     type="button"
                     className={eq.boost ? 'sel btn-compact' : 'btn-compact'}
+                    aria-pressed={eq.boost}
                     onClick={() => setEq((v) => ({ ...v, boost: !v.boost }))}
                     title="Comprime o sinal: sons fracos da sonda ficam mais altos e os picos não estouram"
                   >
-                    Realce de sinal fraco: {eq.boost ? 'Ligado' : 'Desligado'}
+                    Realçar som fraco: {eq.boost ? 'Ligado' : 'Desligado'}
                   </button>
                   <button
                     type="button"
@@ -810,55 +1018,20 @@ export default function App() {
 
             </details>
 
-            {/* Quick Field Action Bar directly under Spectrum */}
-            <div className="quick-action-strip">
-              <button
-                type="button"
-                className="primary quick-save-btn mobile-only-btn"
-                disabled={!running || saving}
-                onClick={savePoint}
-              >
-                <IconPin size={16} />
-                <span>{saving ? 'Capturando GPS...' : 'Salvar Ponto Atual'}</span>
-              </button>
-              <button
-                type="button"
-                className={monitor ? 'sel' : 'btn-secondary'}
-                onClick={() => setMonitor(!monitor)}
-              >
-                {monitor ? <IconHeadphones size={16} /> : <IconVolumeOff size={16} />}
-                <span>{readout.speakerMuted && monitor ? 'Conecte o fone' : monitor ? 'Retorno Ativo' : 'Mudo'}</span>
-              </button>
-              <button
-                type="button"
-                className={recording ? 'danger' : 'btn-secondary'}
-                disabled={!running}
-                onClick={toggleRecording}
-              >
-                <IconRecord size={14} />
-                <span>
-                  {recording
-                    ? recordDurationSec > 0
-                      ? `Parar (${formatRecordingTime(Math.max(0, recordDurationSec - recordElapsedSec))})`
-                      : `Parar (${formatRecordingTime(recordElapsedSec)})`
-                    : recordDurationSec > 0
-                      ? `Gravar Filtrado (${recordDurationSec}s)`
-                      : 'Gravar Filtrado'}
-                </span>
-              </button>
-            </div>
-
             <details className="fold">
-              <summary>Gravar áudio filtrado <span className="fold-hint">por tempo</span></summary>
+              <summary>
+                Gravações{recordings.length > 0 ? ` (${recordings.length})` : ''}{' '}
+                <span className="fold-hint">duração e arquivos</span>
+              </summary>
             {/* Timed Filtered Audio Recording Card */}
             <section className="panel recording-panel" aria-label="Gravação de áudio filtrado por tempo definido">
               <div className="recording-head">
                 <div className="panel-heading-group">
-                  <h3 className="panel-title">Gravação Processada (Com Filtros Ativos)</h3>
+                  <h3 className="panel-title">Duração da gravação</h3>
                   <span className="panel-meta">
                     {recording
                       ? `Capturando: ${describeFilter(recMetaRef.current?.filterMode || activeFilterMode, recMetaRef.current?.lo ?? lo, recMetaRef.current?.hi ?? hi)}`
-                      : `Sinal pós-filtro (${describeFilter(activeFilterMode, lo, hi)})`}
+                      : `Grava o som já filtrado (${describeFilter(activeFilterMode, lo, hi)})`}
                   </span>
                 </div>
 
@@ -868,6 +1041,7 @@ export default function App() {
                       key={d.seconds}
                       type="button"
                       className={`seg-btn ${recordDurationSec === d.seconds ? 'active' : ''}`}
+                      aria-pressed={recordDurationSec === d.seconds}
                       disabled={recording}
                       onClick={() => setRecordDurationSec(d.seconds)}
                     >
@@ -908,14 +1082,14 @@ export default function App() {
                         <div className="recording-clip-info">
                           <strong className="recording-clip-name">{clip.filename}</strong>
                           <span className="recording-clip-meta">
-                            {clip.filterLabel} · {clip.durationSec.toFixed(1)}s · {clip.sizeKb} KB
+                            {clip.filterLabel} · {formatMetric(clip.durationSec)} s · {clip.sizeKb} KB
                           </span>
                         </div>
                         <div className="recording-clip-actions">
                           <button
                             type="button"
                             className="btn-compact"
-                            onClick={() => downloadBlob(clip.blob, clip.filename)}
+                            onClick={() => saveFile(clip.blob, clip.filename, 'Gravação salva em')}
                             aria-label={`Baixar ${clip.filename}`}
                           >
                             <IconDownload size={14} />
@@ -944,12 +1118,13 @@ export default function App() {
           <div className={mobileTab === 'points' ? '' : 'mobile-hidden'}>
             <AcousticPointsPanel
               points={points}
-              running={running}
-              saving={saving}
+              canSave={canSave}
+              saveLabel={saveLabel}
+              gpsPending={gpsPending}
               onSavePoint={savePoint}
               onExportCsv={exportCsv}
               onRequestClear={() => setConfirmState({ open: true, type: 'clear', point: null })}
-              onSelectPoint={(p) => setSelectedPoint(p)}
+              onSelectPoint={(p) => setSelectedId(p.id)}
               onRequestDeletePoint={(p) => setConfirmState({ open: true, type: 'delete', point: p })}
             />
           </div>
@@ -961,60 +1136,19 @@ export default function App() {
           <section className="panel">
             <div className="panel-header">
               <div className="panel-heading-group">
-                <h2 className="panel-title">Filtros Digitais & Ganho</h2>
-                <span className="panel-meta">
-                  {FILTER_MODES.find((m) => m.id === filterMode)?.hint}
-                </span>
+                <h2 className="panel-title">Filtros e ganho</h2>
+                <span className="panel-meta">Filtro atual: {describeFilter(activeFilterMode, lo, hi)}</span>
               </div>
             </div>
 
-            <div className="filter-mode-group" role="group" aria-label="Tipo de filtro digital">
-              {FILTER_MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`seg-btn ${filterMode === m.id ? 'active' : ''}`}
-                  onClick={() => setFilterMode(m.id)}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="filter-extras">
-              <button
-                type="button"
-                className={`seg-btn ${notch5060 ? 'active' : ''}`}
-                onClick={() => setNotch5060(!notch5060)}
-                title="Corta o zumbido da rede elétrica em 50 Hz e 60 Hz"
-              >
-                ⚡ Notch 50/60 Hz: {notch5060 ? 'Ligado' : 'Desligado'}
-              </button>
-              {readout.peakHz && (
-                <button
-                  type="button"
-                  className="seg-btn"
-                  onClick={() => {
-                    // Faixa de 2/3 de oitava centrada no pico (1/3 de oitava para cada lado).
-                    const p = Math.round(readout.peakHz)
-                    setLo(Math.max(20, Math.round(p / MIN_BAND_RATIO)))
-                    setHi(Math.min(8000, Math.round(p * MIN_BAND_RATIO)))
-                    setPreset('custom')
-                    setFilterMode('bandpass')
-                  }}
-                  title="Isola uma faixa em volta da frequência mais forte agora"
-                >
-                  🎯 Auto-Sintonia no Pico ({Math.round(readout.peakHz)} Hz)
-                </button>
-              )}
-            </div>
-
+            <h3 className="group-label">Tipo de cano</h3>
             <div className="preset-grid" role="group" aria-label="Perfis de tubulação">
               {Object.entries(PRESETS).map(([k, p]) => (
                 <button
                   key={k}
                   type="button"
                   className={`preset-btn ${preset === k && filterMode === 'bandpass' ? 'sel' : ''}`}
+                  aria-pressed={preset === k && filterMode === 'bandpass'}
                   onClick={() => {
                     choosePreset(k)
                     setFilterMode('bandpass')
@@ -1028,23 +1162,41 @@ export default function App() {
               ))}
             </div>
 
+            <h3 className="group-label">O que cortar</h3>
+            <div className="filter-mode-group" role="group" aria-label="Tipo de filtro digital">
+              {FILTER_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`seg-btn ${filterMode === m.id ? 'active' : ''}`}
+                  aria-pressed={filterMode === m.id}
+                  onClick={() => setFilterMode(m.id)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <p className="group-hint">{FILTER_MODES.find((m) => m.id === filterMode)?.hint}</p>
+
             <div className="sliders-stack">
               <label className={`slider-field ${!hpEnabled ? 'is-disabled' : ''}`}>
                 <div className="range-label-row">
                   <span>Cortar graves abaixo de</span>
-                  <span className="range-val">{hpEnabled ? `${lo} Hz` : 'Desativado (10 Hz)'}</span>
+                  <span className="range-val">{hpEnabled ? `${lo} Hz` : 'Desligado'}</span>
                 </div>
                 <input
                   type="range"
-                  min="20"
-                  max="4000"
-                  step="10"
-                  value={lo}
+                  min="0"
+                  max={FREQ_SLIDER_STEPS}
+                  step="1"
+                  value={freqToSlider(lo, ...LO_RANGE)}
+                  aria-valuetext={`${lo} Hz`}
                   disabled={!hpEnabled}
                   aria-label="Cortar graves abaixo de (Hz)"
                   onChange={(e) => {
                     setPreset('custom')
-                    const next = clampBand(lo, hi, 'lo', +e.target.value, MIN_BAND_RATIO, filterMode)
+                    const next = clampBand(lo, hi, 'lo', sliderToFreq(+e.target.value, ...LO_RANGE), MIN_BAND_RATIO, filterMode)
                     setLo(next.lo)
                     setHi(next.hi)
                   }}
@@ -1054,19 +1206,20 @@ export default function App() {
               <label className={`slider-field ${!lpEnabled ? 'is-disabled' : ''}`}>
                 <div className="range-label-row">
                   <span>Cortar agudos acima de</span>
-                  <span className="range-val">{lpEnabled ? `${hi} Hz` : 'Desativado (Nyquist)'}</span>
+                  <span className="range-val">{lpEnabled ? `${hi} Hz` : 'Desligado'}</span>
                 </div>
                 <input
                   type="range"
-                  min="100"
-                  max="8000"
-                  step="10"
-                  value={hi}
+                  min="0"
+                  max={FREQ_SLIDER_STEPS}
+                  step="1"
+                  value={freqToSlider(hi, ...HI_RANGE)}
+                  aria-valuetext={`${hi} Hz`}
                   disabled={!lpEnabled}
                   aria-label="Cortar agudos acima de (Hz)"
                   onChange={(e) => {
                     setPreset('custom')
-                    const next = clampBand(lo, hi, 'hi', +e.target.value, MIN_BAND_RATIO, filterMode)
+                    const next = clampBand(lo, hi, 'hi', sliderToFreq(+e.target.value, ...HI_RANGE), MIN_BAND_RATIO, filterMode)
                     setLo(next.lo)
                     setHi(next.hi)
                   }}
@@ -1075,7 +1228,7 @@ export default function App() {
 
               <label className="slider-field">
                 <div className="range-label-row">
-                  <span>Ganho Pré-Amp (Entrada)</span>
+                  <span>Ganho da sonda (entrada)</span>
                   <span className="range-val">{gainDb > 0 ? '+' : ''}{gainDb} dB</span>
                 </div>
                 <input
@@ -1089,6 +1242,32 @@ export default function App() {
               </label>
             </div>
 
+            <div className="filter-extras">
+              <button
+                type="button"
+                className={`seg-btn ${notch5060 ? 'active' : ''}`}
+                aria-pressed={notch5060}
+                onClick={() => setNotch5060(!notch5060)}
+              >
+                Tirar zumbido da rede (50/60 Hz): {notch5060 ? 'ligado' : 'desligado'}
+              </button>
+              <button
+                type="button"
+                className="seg-btn"
+                disabled={!readout.peakHz}
+                onClick={() => {
+                  // Faixa de 2/3 de oitava centrada no pico (1/3 de oitava para cada lado).
+                  const p = Math.round(readout.peakHz)
+                  setLo(Math.max(20, Math.round(p / MIN_BAND_RATIO)))
+                  setHi(Math.min(8000, Math.round(p * MIN_BAND_RATIO)))
+                  setPreset('custom')
+                  setFilterMode('bandpass')
+                }}
+              >
+                Focar na frequência mais forte{readout.peakHz ? ` (${Math.round(readout.peakHz)} Hz)` : ''}
+              </button>
+            </div>
+
             <button
               type="button"
               className={`hold ${abHold ? 'active' : ''}`}
@@ -1099,9 +1278,14 @@ export default function App() {
               }}
               onPointerUp={() => setAbHold(false)}
               onPointerCancel={() => setAbHold(false)}
+              onKeyDown={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') setAbHold(true)
+              }}
+              onKeyUp={() => setAbHold(false)}
+              onBlur={() => setAbHold(false)}
               onContextMenu={(e) => e.preventDefault()}
             >
-              {abHold ? 'Ouvindo SEM Filtro (Teste A/B Ativo)' : 'Pressione e segure para Teste A/B (Sem Filtro)'}
+              {abHold ? 'Ouvindo sem filtro' : 'Segure para ouvir sem filtro'}
             </button>
           </section>
 
@@ -1170,6 +1354,8 @@ export default function App() {
                     key={key}
                     type="button"
                     className={`seg-btn ${channelMode === key ? 'active' : ''}`}
+                    aria-pressed={channelMode === key}
+                    disabled={running && key !== 'mix' && info?.channels < 2}
                     onClick={() => setChannelMode(key)}
                   >
                     {item.short}
@@ -1205,6 +1391,7 @@ export default function App() {
         <button
           type="button"
           className={`mobile-nav-item ${mobileTab === 'listen' ? 'active' : ''}`}
+          aria-current={mobileTab === 'listen' ? 'page' : undefined}
           onClick={() => setMobileTab('listen')}
         >
           <IconWaves size={18} />
@@ -1213,6 +1400,7 @@ export default function App() {
         <button
           type="button"
           className={`mobile-nav-item ${mobileTab === 'filters' ? 'active' : ''}`}
+          aria-current={mobileTab === 'filters' ? 'page' : undefined}
           onClick={() => setMobileTab('filters')}
         >
           <IconSliders size={18} />
@@ -1221,6 +1409,7 @@ export default function App() {
         <button
           type="button"
           className={`mobile-nav-item ${mobileTab === 'points' ? 'active' : ''}`}
+          aria-current={mobileTab === 'points' ? 'page' : undefined}
           onClick={() => setMobileTab('points')}
         >
           <IconPin size={18} />
@@ -1234,8 +1423,12 @@ export default function App() {
         isStrongest={selectedPoint?.id === strongestId}
         relativeText={selectedPoint ? formatRelativeDb(pointLevelDb(selectedPoint), refDb) : '—'}
         onSave={updatePoint}
-        onDelete={(id) => setPoints((prev) => prev.filter((p) => p.id !== id))}
-        onClose={() => setSelectedPoint(null)}
+        gpsPending={gpsPending.includes(selectedId)}
+        onDelete={(p) => {
+          setSelectedId(null)
+          setConfirmState({ open: true, type: 'delete', point: p })
+        }}
+        onClose={() => setSelectedId(null)}
       />
 
       <ConfirmModal
@@ -1269,7 +1462,11 @@ export default function App() {
         open={!!onb}
         sourceOnly={!!onb?.sourceOnly}
         devices={devices}
+        currentDeviceId={deviceId}
+        needsPermission={needsPermission}
+        autoMutesSpeaker={isNativeApp}
         onRefreshDevices={refreshDevices}
+        onAskPermission={askMicPermission}
         onClose={closeOnboarding}
         onDemo={() => {
           closeOnboarding()
@@ -1293,6 +1490,14 @@ export default function App() {
         onOpenDiagnostics={() => setHardwareOpen(true)}
         onApplySignature={applySignature}
       />
+
+      <div className="toast-region" role="status" aria-live="polite">
+        {toast && (
+          <div key={toast.id} className={`toast ${toast.tone}`}>
+            {toast.text}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

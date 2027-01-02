@@ -1,10 +1,18 @@
-import { describePointFilter, formatMetric, formatRelativeDb, pointLevelDb, summarizePoints } from '../utils/acoustics'
+import {
+  describePointFilter,
+  formatMetric,
+  formatRelativeDb,
+  pointBarPercent,
+  pointLevelDb,
+  summarizePoints,
+} from '../utils/acoustics'
 import { IconDownload, IconPin, IconTrash } from './Icons'
 
 export function AcousticPointsPanel({
   points,
-  running,
-  saving,
+  canSave,
+  saveLabel,
+  gpsPending,
   onSavePoint,
   onExportCsv,
   onRequestClear,
@@ -12,6 +20,10 @@ export function AcousticPointsPanel({
   onRequestDeletePoint,
 }) {
   const { validCount, minDb, maxDb, strongestId, refDb, mixedFilters } = summarizePoints(points)
+  const demoCount = points.filter((p) => p.demo).length
+  const subnote = (p) => [p.demo && 'Simulação', p.material, p.note].filter(Boolean).join(' · ')
+  const gpsText = (p) =>
+    p.lat != null ? `±${Math.round(p.acc || 0)} m` : gpsPending.includes(p.id) ? 'buscando…' : '—'
 
   return (
     <section className="panel points-panel">
@@ -22,6 +34,11 @@ export function AcousticPointsPanel({
             {points.length} {points.length === 1 ? 'ponto registrado' : 'pontos registrados'}
             {strongestId != null && validCount > 1 ? ' · Mais forte em âmbar' : ''}
           </span>
+          {demoCount > 0 && demoCount < points.length && (
+            <span className="points-warning">
+              Atenção: há pontos de simulação misturados com medições reais. Exclua-os antes de comparar.
+            </span>
+          )}
           {mixedFilters && (
             <span className="points-warning">
               Atenção: os pontos foram medidos com filtros diferentes. Para comparar, use o mesmo filtro em todos.
@@ -33,11 +50,11 @@ export function AcousticPointsPanel({
           <button
             type="button"
             className="primary"
-            disabled={!running || saving}
+            disabled={!canSave}
             onClick={onSavePoint}
           >
             <IconPin size={15} />
-            <span>{saving ? 'Capturando GPS...' : 'Salvar Ponto'}</span>
+            <span>{saveLabel}</span>
           </button>
           <button
             type="button"
@@ -70,7 +87,7 @@ export function AcousticPointsPanel({
               .filter((p) => pointLevelDb(p) != null)
               .map((p) => {
                 const db = pointLevelDb(p)
-                const h = maxDb === minDb ? 100 : 18 + ((db - minDb) / (maxDb - minDb)) * 82
+                const h = pointBarPercent(db, minDb, maxDb)
                 const isTop = p.id === strongestId
                 return (
                   <button
@@ -81,7 +98,9 @@ export function AcousticPointsPanel({
                     title={`${p.name}: ${formatRelativeDb(db, refDb)} em relação ao primeiro ponto`}
                   >
                     <span className="bar-db">{formatRelativeDb(db, refDb)}</span>
-                    <div className={`fill ${isTop ? 'top' : ''}`} style={{ height: `${h}%` }} />
+                    <span className="bar-track">
+                      <span className={`fill ${isTop ? 'top' : ''}`} style={{ height: `${h}%` }} />
+                    </span>
                     <span className="bar-name">{p.name}</span>
                   </button>
                 )
@@ -116,16 +135,16 @@ export function AcousticPointsPanel({
                     <tr
                       key={p.id}
                       className="table-row-clickable"
-                      onClick={() => onSelectPoint(p)}
+                      onClick={(e) => {
+                        if (!e.target.closest('button')) onSelectPoint(p)
+                      }}
                     >
                       <td>
                         <div className="point-name-cell">
-                          <strong>{p.name}</strong>
-                          {(p.material || p.note) && (
-                            <span className="point-subnote">
-                              {[p.material, p.note].filter(Boolean).join(' · ')}
-                            </span>
-                          )}
+                          <button type="button" className="point-open" onClick={() => onSelectPoint(p)}>
+                            {p.name}
+                          </button>
+                          {subnote(p) && <span className="point-subnote">{subnote(p)}</span>}
                         </div>
                       </td>
                       <td>
@@ -136,9 +155,9 @@ export function AcousticPointsPanel({
                       <td>{formatMetric(p.peakHz, 0)}</td>
                       <td>{describePointFilter(p)}</td>
                       <td>
-                        {p.lat != null ? `±${Math.round(p.acc || 0)}m` : '—'}
+                        {gpsText(p)}
                       </td>
-                      <td className="col-actions" onClick={(e) => e.stopPropagation()}>
+                      <td className="col-actions">
                         <button
                           type="button"
                           className="btn-icon-danger"
@@ -176,18 +195,10 @@ export function AcousticPointsPanel({
                       <span>{formatMetric(p.peakHz, 0)} Hz</span>
                       <span>·</span>
                       <span>{describePointFilter(p)}</span>
-                      {p.lat != null && (
-                        <>
-                          <span>·</span>
-                          <span>GPS ±{Math.round(p.acc || 0)}m</span>
-                        </>
-                      )}
+                      <span>·</span>
+                      <span>{gpsText(p) === '—' ? 'Sem GPS' : `GPS ${gpsText(p)}`}</span>
                     </div>
-                    {(p.material || p.note) && (
-                      <div className="mobile-point-note">
-                        {[p.material, p.note].filter(Boolean).join(' · ')}
-                      </div>
-                    )}
+                    {subnote(p) && <div className="mobile-point-note">{subnote(p)}</div>}
                   </button>
                   <button
                     type="button"
